@@ -6,7 +6,7 @@ pub struct BadForward;
 
 #[derive(Er)]
 pub struct ConflictingFieldOptions {
-    #[er(skip, censor)]
+    #[er(fmt_skip, fmt_censor)]
     pub value: u8,
 }
 
@@ -25,7 +25,7 @@ pub struct FieldWithWrap {
 }
 
 #[derive(Er)]
-#[er(skip)]
+#[er(fmt_skip)]
 pub struct TypeWithSkip {
     pub value: u8,
 }
@@ -37,7 +37,7 @@ pub struct UnknownOption;
 #[derive(Er)]
 pub enum VariantWithCensor {
     Fine { value: u8 },
-    #[er(censor)]
+    #[er(fmt_censor)]
     Misplaced { value: u8 },
 }
 
@@ -50,7 +50,7 @@ pub enum VariantWithUnknown {
 
 #[derive(Er)]
 pub struct CensoredSource {
-    #[er(censor, source)]
+    #[er(fmt_censor, source)]
     cause: std::io::Error,
 }
 

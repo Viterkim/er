@@ -1,7 +1,7 @@
 use er::*;
 
 #[derive(ErFormat)]
-#[er(no_constructors)]
+#[er(no_new)]
 pub struct Data {
     pub value: u8,
 }
@@ -11,7 +11,7 @@ pub struct Data {
 pub struct Wrapped;
 
 #[derive(Er)]
-#[er(no_constructors)]
+#[er(no_new)]
 pub enum NoVariants {
     Missing,
 }

@@ -1,83 +1,83 @@
-error: you already set `format`, drop the duplicate
- --> tests/fail/custom_format.rs:4:24
+error: you already set `fmt`, drop the duplicate
+ --> tests/fail/custom_format.rs:4:21
   |
-4 | #[er(format = "first", format = "second")]
-  |                        ^^^^^^
+4 | #[er(fmt = "first", fmt = "second")]
+  |                     ^^^
 
 error: give it a format string like `"couldn't open {path}"` or a function like `Self::summary`
- --> tests/fail/custom_format.rs:8:15
+ --> tests/fail/custom_format.rs:8:12
   |
-8 | #[er(format = 7)]
-  |               ^
+8 | #[er(fmt = 7)]
+  |            ^
 
-error: `format` doesn't go on the enum itself, put it on each variant that needs one
-  --> tests/fail/custom_format.rs:12:15
+error: `fmt` doesn't go on the enum itself, put it on each variant that needs one
+  --> tests/fail/custom_format.rs:12:12
    |
-12 | #[er(format = "enum")]
-   |               ^^^^^^
+12 | #[er(fmt = "enum")]
+   |            ^^^^^^
 
-error: `format` doesn't go on a field, put it on the struct or variant
+error: `fmt` doesn't go on a field, put it on the struct or variant
   --> tests/fail/custom_format.rs:17:10
    |
-17 |     #[er(format = "field")]
-   |          ^^^^^^
+17 |     #[er(fmt = "field")]
+   |          ^^^
 
 error: there's no field `missing` here, check the spelling
-  --> tests/fail/custom_format.rs:22:15
+  --> tests/fail/custom_format.rs:22:12
    |
-22 | #[er(format = "{missing}")]
-   |               ^^^^^^^^^^^
+22 | #[er(fmt = "{missing}")]
+   |            ^^^^^^^^^^^
 
-error: `hidden` has `skip` on it, take it out of the format or drop the `skip`
-  --> tests/fail/custom_format.rs:26:15
+error: `hidden` has `fmt_skip` on it, take it out of the format or drop the `fmt_skip`
+  --> tests/fail/custom_format.rs:26:12
    |
-26 | #[er(format = "{hidden}")]
-   |               ^^^^^^^^^^
+26 | #[er(fmt = "{hidden}")]
+   |            ^^^^^^^^^^
 
 error: censored field `secret` cannot set width or precision
-  --> tests/fail/custom_format.rs:30:15
+  --> tests/fail/custom_format.rs:30:12
    |
-30 | #[er(format = "{value:secret$}")]
-   |               ^^^^^^^^^^^^^^^^^
+30 | #[er(fmt = "{value:secret$}")]
+   |            ^^^^^^^^^^^^^^^^^
 
 error: don't know the format `q`, try `{field}`, `{field:?}` or one of `x`, `X`, `o`, `b`, `e`, `E`, `p`
-  --> tests/fail/custom_format.rs:34:15
+  --> tests/fail/custom_format.rs:34:12
    |
-34 | #[er(format = "{0:q}")]
-   |               ^^^^^^^
+34 | #[er(fmt = "{0:q}")]
+   |            ^^^^^^^
 
 error: there's a `{` without a `}`, write `{{` to print a brace
-  --> tests/fail/custom_format.rs:38:15
+  --> tests/fail/custom_format.rs:38:12
    |
-38 | #[er(format = "{0")]
-   |               ^^^^
+38 | #[er(fmt = "{0")]
+   |            ^^^^
 
 error: there's a `}` without a `{`, write `}}` to print a brace
-  --> tests/fail/custom_format.rs:42:15
+  --> tests/fail/custom_format.rs:42:12
    |
-42 | #[er(format = "bad }")]
-   |               ^^^^^^^
+42 | #[er(fmt = "bad }")]
+   |            ^^^^^^^
 
 error: there's no field `1` here, tuple fields count from 0
-  --> tests/fail/custom_format.rs:46:15
+  --> tests/fail/custom_format.rs:46:12
    |
-46 | #[er(format = "{1}")]
-   |               ^^^^^
+46 | #[er(fmt = "{1}")]
+   |            ^^^^^
 
 error: a `.` needs a number after it, like `{value:.2}`
-  --> tests/fail/custom_format.rs:50:15
+  --> tests/fail/custom_format.rs:50:12
    |
-50 | #[er(format = "{value:.}")]
-   |               ^^^^^^^^^^^
+50 | #[er(fmt = "{value:.}")]
+   |            ^^^^^^^^^^^
 
-error: you already set `format`, drop the duplicate
+error: you already set `fmt`, drop the duplicate
   --> tests/fail/custom_format.rs:56:10
    |
-56 |     #[er(format = "two")]
-   |          ^^^^^^
+56 |     #[er(fmt = "two")]
+   |          ^^^
 
-error: `width` has `skip` on it, take it out of the format or drop the `skip`
-  --> tests/fail/custom_format.rs:61:15
+error: `width` has `fmt_skip` on it, take it out of the format or drop the `fmt_skip`
+  --> tests/fail/custom_format.rs:61:12
    |
-61 | #[er(format = "{value:width$}")]
-   |               ^^^^^^^^^^^^^^^^
+61 | #[er(fmt = "{value:width$}")]
+   |            ^^^^^^^^^^^^^^^^

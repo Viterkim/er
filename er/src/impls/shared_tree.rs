@@ -1,18 +1,21 @@
 use crate::impls::{
-    node::{StoredError, append_nodes},
+    branch::{StoredError, append_sub},
     tree::with_source,
 };
+use crate::walk::ErBranches;
 use crate::{
-    ErBoxedInput, ErBoxedTreeExt, ErErrorContextExt, ErErrorExt, ErFindAll, ErInput, ErNode,
-    ErNodes, ErPart, ErReportError, ErSharedTree, ErSharedTreeRefExt, ErSnapshot, ErTree,
-    ErWithFields, IntoErPart, IntoErSnapshot,
+    ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErErrorExt, ErFindAll, ErInput,
+    ErReportError, ErSharedTree, ErSharedTreeRefExt, ErSnapshot, ErSub, ErTree, ErValue,
+    ErValueStorage, ErWithFields, IntoErBranch, IntoErSnapshot,
 };
+#[cfg(er_unsync)]
+use alloc::boxed::Box;
 #[cfg(er_unsync)]
 use alloc::rc::Rc as Shared;
 #[cfg(not(er_unsync))]
 use alloc::sync::Arc as Shared;
-use alloc::{boxed::Box, string::String, vec::Vec};
-use core::{any::TypeId, error::Error, fmt, ops::Deref, ptr};
+use alloc::{string::String, vec::Vec};
+use core::{any::TypeId, error::Error, ops::Deref, ptr};
 
 /// An error that can go in a shared tree.
 #[cfg(not(er_unsync))]
@@ -29,35 +32,27 @@ pub trait ErShareable: Error + 'static {}
 impl<E: Error + 'static> ErShareable for E {}
 
 trait ErSharedRoot {
-    fn view(&self) -> (&StoredError, &[ErNode]);
+    fn view(&self) -> (&StoredError, &[ErSub]);
 
-    fn into_nodes(self: Shared<Self>) -> Vec<ErNode>;
-
-    fn boxed_address(&self) -> Option<*const ()> {
-        None
-    }
+    fn into_sub(self: Shared<Self>) -> Vec<ErSub>;
 }
 impl<E: ErShareable> ErSharedRoot for ErTree<E> {
-    fn view(&self) -> (&StoredError, &[ErNode]) {
-        (&self.top, &self.nodes)
+    fn view(&self) -> (&StoredError, &[ErSub]) {
+        (&self.top, &self.sub)
     }
 
-    fn into_nodes(self: Shared<Self>) -> Vec<ErNode> {
-        Shared::into_inner(self).map_or_else(Vec::new, tree_nodes)
+    fn into_sub(self: Shared<Self>) -> Vec<ErSub> {
+        Shared::into_inner(self).map_or_else(Vec::new, tree_sub)
     }
 }
 
-/// The nodes stay a local while the top drops. Returned straight out of the tree they'd already be in the
-/// return slot, and a top whose destructor panics would leak every error below it.
-fn tree_nodes<E>(tree: ErTree<E>) -> Vec<ErNode> {
-    let ErTree {
-        top, nodes, saved, ..
-    } = tree;
+/// Keep the items in a local so they still drop if the top panics in its destructor.
+fn tree_sub<E>(tree: ErTree<E>) -> Vec<ErSub> {
+    let ErTree { top, sub, .. } = tree;
 
     drop(top);
-    drop(saved);
 
-    nodes
+    sub
 }
 
 #[cfg(not(er_unsync))]
@@ -66,98 +61,135 @@ type Root = dyn ErSharedRoot + Send + Sync;
 type Root = dyn ErSharedRoot;
 
 #[cfg(not(er_unsync))]
-trait BoxedShareable: ErReportError<ErBoxedInput> + Send + Sync {
-    fn stored_error(&self) -> &StoredError;
+trait BoxedShareable: ErReportError<ErBoxedInput> + Send + Sync + Sized {
+    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot;
 }
 #[cfg(not(er_unsync))]
-impl BoxedShareable for crate::ErBoxError {
-    fn stored_error(&self) -> &StoredError {
-        &**self
+impl BoxedShareable for ErBoxError {
+    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
+        SharedRoot::Boxed(tree)
     }
 }
 
 #[cfg(er_unsync)]
-trait BoxedShareable: ErReportError<ErBoxedInput> {
-    fn stored_error(&self) -> &StoredError {
-        self.as_error()
+trait BoxedShareable: ErReportError<ErBoxedInput> + Sized {
+    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot;
+}
+#[cfg(er_unsync)]
+impl BoxedShareable for ErBoxError {
+    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
+        SharedRoot::Boxed(tree)
     }
 }
 #[cfg(er_unsync)]
-impl<E: ErReportError<ErBoxedInput>> BoxedShareable for E {}
-
-// Keep the original shared tree while borrowing the error inside its box.
-struct BoxedRoot<E>(Shared<ErTree<E>>);
-impl<E: BoxedShareable> ErSharedRoot for BoxedRoot<E> {
-    fn view(&self) -> (&StoredError, &[ErNode]) {
-        (self.0.top.stored_error(), &self.0.nodes)
+impl BoxedShareable for Box<dyn Error + Send + Sync + 'static> {
+    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
+        SharedRoot::BoxedSendSync(tree)
     }
-
-    fn into_nodes(self: Shared<Self>) -> Vec<ErNode> {
-        Shared::into_inner(self)
-            .and_then(|root| Shared::into_inner(root.0))
-            .map_or_else(Vec::new, tree_nodes)
+}
+#[cfg(er_unsync)]
+impl BoxedShareable for Box<dyn Error + Send + 'static> {
+    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
+        SharedRoot::BoxedSend(tree)
     }
-
-    fn boxed_address(&self) -> Option<*const ()> {
-        Some(Shared::as_ptr(&self.0).cast())
+}
+#[cfg(er_unsync)]
+impl BoxedShareable for Box<dyn Error + Sync + 'static> {
+    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
+        SharedRoot::BoxedSync(tree)
     }
 }
 
-pub(crate) struct ErSharedNode {
-    root: Option<Shared<Root>>,
+enum SharedRoot {
+    Typed(Shared<Root>),
+    Boxed(Shared<ErTree<ErBoxError>>),
+    #[cfg(er_unsync)]
+    BoxedSendSync(Shared<ErTree<Box<dyn Error + Send + Sync + 'static>>>),
+    #[cfg(er_unsync)]
+    BoxedSend(Shared<ErTree<Box<dyn Error + Send + 'static>>>),
+    #[cfg(er_unsync)]
+    BoxedSync(Shared<ErTree<Box<dyn Error + Sync + 'static>>>),
 }
-impl ErSharedNode {
-    pub(crate) fn view(&self) -> Option<(&StoredError, &[ErNode])> {
+impl SharedRoot {
+    fn view(&self) -> (&StoredError, &[ErSub]) {
+        match self {
+            Self::Typed(root) => root.view(),
+            Self::Boxed(tree) => (&*tree.top, &tree.sub),
+            #[cfg(er_unsync)]
+            Self::BoxedSendSync(tree) => (&*tree.top, &tree.sub),
+            #[cfg(er_unsync)]
+            Self::BoxedSend(tree) => (&*tree.top, &tree.sub),
+            #[cfg(er_unsync)]
+            Self::BoxedSync(tree) => (&*tree.top, &tree.sub),
+        }
+    }
+
+    fn into_sub(self) -> Vec<ErSub> {
+        match self {
+            Self::Typed(root) => root.into_sub(),
+            Self::Boxed(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
+            #[cfg(er_unsync)]
+            Self::BoxedSendSync(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
+            #[cfg(er_unsync)]
+            Self::BoxedSend(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
+            #[cfg(er_unsync)]
+            Self::BoxedSync(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
+        }
+    }
+
+    fn address(&self) -> usize {
+        match self {
+            Self::Typed(root) => Shared::as_ptr(root).cast::<()>().addr(),
+            Self::Boxed(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
+            #[cfg(er_unsync)]
+            Self::BoxedSendSync(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
+            #[cfg(er_unsync)]
+            Self::BoxedSend(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
+            #[cfg(er_unsync)]
+            Self::BoxedSync(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
+        }
+    }
+}
+
+pub struct ErSharedBranch {
+    root: Option<SharedRoot>,
+}
+impl ErSharedBranch {
+    pub fn view(&self) -> Option<(&StoredError, &[ErSub])> {
         Some(self.root.as_ref()?.view())
     }
 
-    /// Which shared tree this is, the same for every node holding it.
+    /// Which shared tree this is, the same for every branch holding it.
     pub fn address(&self) -> Option<usize> {
-        let root = self.root.as_ref()?;
-        let address = root
-            .boxed_address()
-            .unwrap_or_else(|| Shared::as_ptr(root).cast());
-
-        Some(address.addr())
+        Some(self.root.as_ref()?.address())
     }
 }
-impl Drop for ErSharedNode {
+impl Drop for ErSharedBranch {
     fn drop(&mut self) {
         let Some(root) = self.root.take() else {
             return;
         };
-        let mut pending = root.into_nodes();
+        let mut pending = root.into_sub();
 
         // Take each shared root before its wrapper drops so a long chain uses one stack frame.
-        while let Some(mut node) = pending.pop() {
-            append_nodes(&mut pending, &mut node.nodes);
+        while let Some(item) = pending.pop() {
+            let ErSub::Branch(mut branch) = item else {
+                continue;
+            };
+            append_sub(&mut pending, &mut branch.sub);
 
-            if let Some(shared) = node.error.downcast_mut::<Self>()
+            if let ErValueStorage::Shared(shared) = &mut branch.error.storage
                 && let Some(root) = shared.root.take()
             {
-                append_nodes(&mut pending, &mut root.into_nodes());
+                append_sub(&mut pending, &mut root.into_sub());
             }
         }
     }
 }
-impl fmt::Display for ErSharedNode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self.view().ok_or(fmt::Error)?.0, formatter)
-    }
-}
-impl fmt::Debug for ErSharedNode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.view().ok_or(fmt::Error)?.0, formatter)
-    }
-}
-impl Error for ErSharedNode {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.view()?.0.source()
-    }
-}
 
 impl<E> ErTree<E> {
-    /// Freeze the tree so you can clone it and put it below other errors.
+    /// Share the tree so you can clone it and attach it below other errors.
+    #[inline]
     pub fn er_share(self) -> ErSharedTree<E> {
         ErSharedTree {
             tree: Shared::new(self),
@@ -174,30 +206,9 @@ impl<E> ErTree<E> {
             return true;
         }
 
-        let boxed = is_boxed_top::<T>();
-        ErNodes::once(&self.nodes).any(|node| {
-            node.error
-                .downcast_ref::<ErSharedNode>()
-                .and_then(|shared| shared.root.as_ref())
-                .is_some_and(|root| {
-                    ptr::addr_eq(Shared::as_ptr(root), tree)
-                        || boxed
-                            && root
-                                .boxed_address()
-                                .is_some_and(|address| ptr::addr_eq(address, tree))
-                })
-        })
+        let target = tree.cast::<()>().addr();
+        ErBranches::once(&self.sub).any(|branch| branch.error.shared_address() == Some(target))
     }
-}
-
-fn is_boxed_top<T: 'static>() -> bool {
-    let ty = TypeId::of::<T>();
-
-    ty == TypeId::of::<crate::ErBoxError>()
-        || cfg!(er_unsync)
-            && (ty == TypeId::of::<Box<dyn Error + Send + Sync>>()
-                || ty == TypeId::of::<Box<dyn Error + Send>>()
-                || ty == TypeId::of::<Box<dyn Error + Sync>>())
 }
 
 impl<E> ErSharedTree<E> {
@@ -255,6 +266,7 @@ impl<E: ErReportError<Input>, Input> IntoErSnapshot<Input> for ErSharedTree<E> {
     }
 }
 impl<E> Clone for ErSharedTree<E> {
+    #[inline]
     fn clone(&self) -> Self {
         Self {
             tree: Shared::clone(&self.tree),
@@ -264,6 +276,7 @@ impl<E> Clone for ErSharedTree<E> {
 impl<E> Deref for ErSharedTree<E> {
     type Target = ErTree<E>;
 
+    #[inline]
     fn deref(&self) -> &ErTree<E> {
         &self.tree
     }
@@ -273,84 +286,68 @@ impl<E> From<ErTree<E>> for ErSharedTree<E> {
         tree.er_share()
     }
 }
-impl<E: ErShareable> IntoErPart for ErSharedTree<E> {
+impl<E: ErShareable> IntoErBranch for ErSharedTree<E> {
     type Error = E;
 
     fn er_error(&self) -> &E {
         &self.tree.top
     }
 
-    fn into_er_part(self) -> ErPart {
-        shared_part(self.tree, |tree| tree)
+    fn into_er_branch(self) -> ErBranch {
+        shared_branch(self.tree, |tree| SharedRoot::Typed(tree))
     }
 }
-impl<E: BoxedShareable> IntoErPart<ErBoxedInput> for ErSharedTree<E> {
+impl<E: BoxedShareable> IntoErBranch<ErBoxedInput> for ErSharedTree<E> {
     type Error = E;
 
     fn er_error(&self) -> &E {
         &self.tree.top
     }
 
-    fn into_er_part(self) -> ErPart {
-        shared_part(self.tree, |tree| Shared::new(BoxedRoot(tree)))
+    fn into_er_branch(self) -> ErBranch {
+        shared_branch(self.tree, E::into_shared_root)
     }
 }
 
-fn shared_part<E>(
-    mut tree: Shared<ErTree<E>>,
-    erase: impl FnOnce(Shared<ErTree<E>>) -> Shared<Root>,
-) -> ErPart {
-    #[cfg(feature = "src_locations")]
-    let src_location = tree.src_location;
-    let saved = if tree.saved.is_empty() {
-        Default::default()
-    } else if let Some(tree) = Shared::get_mut(&mut tree) {
-        core::mem::take(&mut tree.saved)
-    } else {
-        tree.saved.clone()
-    };
-
-    ErPart {
-        node: ErNode {
-            error: Box::new(ErSharedNode {
-                root: Some(erase(tree)),
-            }),
-            nodes: Vec::new(),
-            #[cfg(feature = "src_locations")]
-            src_location,
-        },
-        saved,
+fn shared_branch<E>(
+    tree: Shared<ErTree<E>>,
+    erase: impl FnOnce(Shared<ErTree<E>>) -> SharedRoot,
+) -> ErBranch {
+    ErBranch {
+        src_location: tree.src_location,
+        error: ErValue::from_shared(ErSharedBranch {
+            root: Some(erase(tree)),
+        }),
+        sub: Vec::new(),
     }
 }
 
-impl<E: ErShareable, Mode> ErErrorContextExt<Mode> for ErSharedTree<E> {}
-impl<E: ErShareable> IntoErPart for &ErSharedTree<E> {
+impl<E: ErShareable> IntoErBranch for &ErSharedTree<E> {
     type Error = E;
 
     fn er_error(&self) -> &E {
         &self.tree.top
     }
 
-    fn into_er_part(self) -> ErPart {
-        self.clone().into_er_part()
+    fn into_er_branch(self) -> ErBranch {
+        self.clone().into_er_branch()
     }
 }
-impl<E: ErShareable, Mode> ErErrorContextExt<Mode> for &ErSharedTree<E> {}
 impl<E: ErShareable> ErErrorExt for &ErSharedTree<E> {}
-impl<E: BoxedShareable> IntoErPart<ErBoxedInput> for &ErSharedTree<E> {
+impl<E: BoxedShareable> IntoErBranch<ErBoxedInput> for &ErSharedTree<E> {
     type Error = E;
 
     fn er_error(&self) -> &E {
         &self.tree.top
     }
 
-    fn into_er_part(self) -> ErPart {
-        self.clone().into_er_part()
+    fn into_er_branch(self) -> ErBranch {
+        self.clone().into_er_branch()
     }
 }
-impl<'a, E, Input> IntoErPart<Input> for &'a mut ErSharedTree<E>
+impl<'a, E, Input> IntoErBranch<Input> for &'a mut ErSharedTree<E>
 where
-    &'a ErSharedTree<E>: IntoErPart<Input, Error = E>,
+    &'a ErSharedTree<E>: IntoErBranch<Input, Error = E>,
 {
     type Error = E;
 
@@ -358,12 +355,10 @@ where
         &self.tree.top
     }
 
-    fn into_er_part(self) -> ErPart {
-        (&*self).into_er_part()
+    fn into_er_branch(self) -> ErBranch {
+        (&*self).into_er_branch()
     }
 }
-impl<E: BoxedShareable, Mode> ErErrorContextExt<Mode, ErBoxedInput> for ErSharedTree<E> {}
-impl<E: BoxedShareable, Mode> ErErrorContextExt<Mode, ErBoxedInput> for &ErSharedTree<E> {}
 impl<E: BoxedShareable> ErErrorExt<ErBoxedInput> for ErSharedTree<E> {}
 impl<E: BoxedShareable> ErErrorExt<ErBoxedInput> for &ErSharedTree<E> {}
 impl<E, Input> ErSharedTreeRefExt<E, Input> for &ErSharedTree<E>

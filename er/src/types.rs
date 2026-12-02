@@ -1,6 +1,6 @@
 use crate::ErSnapshot;
-#[cfg(all(not(er_unsync), not(target_has_atomic = "ptr")))]
-pub(crate) use alloc::boxed::Box as Shared;
+#[cfg(any(er_unsync, target_has_atomic = "ptr"))]
+use crate::impls::shared_tree::ErSharedBranch;
 #[cfg(er_unsync)]
 pub(crate) use alloc::rc::Rc as Shared;
 #[cfg(all(not(er_unsync), target_has_atomic = "ptr"))]
@@ -13,6 +13,12 @@ use std::{backtrace::Backtrace, sync::Arc};
 /// A Result with your typed error on top.
 pub type ErResult<T, E> = Result<T, ErTree<E>>;
 
+/// Finish a closure or async block with an `ErResult`. Use `ErOk::<_, MyErr>(value)` to name its error.
+#[allow(non_snake_case)]
+pub const fn ErOk<T, E>(value: T) -> ErResult<T, E> {
+    Ok(value)
+}
+
 /// Share data between errors without copying the value.
 #[cfg_attr(not(er_unsync), doc = "Uses Arc, so the target needs pointer atomics.")]
 #[cfg_attr(er_unsync, doc = "Uses Rc.")]
@@ -21,8 +27,7 @@ pub struct ErShared<T: ?Sized> {
     pub value: Shared<T>,
 }
 
-/// A finished tree you can clone and put below other errors with `.er()`, `er_add!` or `er_all!`.
-/// To add more errors after sharing it, build a new tree on top.
+/// A shared, cloneable tree you can attach below other errors with `.er()`, `er_add!` or `er_all!`.
 #[cfg_attr(not(er_unsync), doc = "Uses Arc, so the target needs pointer atomics.")]
 #[cfg_attr(er_unsync, doc = "Uses Rc.")]
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
@@ -39,12 +44,12 @@ pub type ErSrcLocation = &'static Location<'static>;
 /// When you want to panic on failure, call [`.er_unwrap()`](crate::ErPresentationExt::er_unwrap)
 /// or [`.er_expect(..)`](crate::ErPresentationExt::er_expect) on the Result.
 #[must_use]
+// Keeps top first for ErResult Ok layout.
+#[repr(C)]
 pub struct ErTree<E> {
     pub top: E,
-    pub nodes: Vec<ErNode>,
-    pub saved: ErSavedList,
-    #[cfg(feature = "src_locations")]
-    pub src_location: ErSrcLocation,
+    pub src_location: Option<ErSrcLocation>,
+    pub sub: Vec<ErSub>,
 }
 
 /// A boxed error that can go in the tree.
@@ -55,41 +60,57 @@ pub type ErBoxError = Box<dyn Error + Send + Sync + 'static>;
 #[cfg(er_unsync)]
 pub type ErBoxError = Box<dyn Error + 'static>;
 
-/// One stored error and the sub errors below it.
-#[must_use]
-pub struct ErNode {
-    pub error: ErBoxError,
-    /// Leave this empty on a node that holds a shared tree, its errors live inside the shared tree and
-    /// pushing here hides them. Build a new tree on top instead.
-    pub nodes: Vec<ErNode>,
-    #[cfg(feature = "src_locations")]
-    pub src_location: ErSrcLocation,
+/// The error stored on a branch, either owned or inside a shared tree.
+#[repr(transparent)]
+pub struct ErValue {
+    pub(crate) storage: ErValueStorage,
 }
 
-/// An erased subtree with its saved reports, ready to go under another error.
-#[must_use]
-pub struct ErPart {
-    pub node: ErNode,
-    pub saved: ErSavedList,
+pub(crate) enum ErValueStorage {
+    Error(ErBoxError),
+    #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
+    Shared(Box<ErSharedBranch>),
 }
 
-/// A report you saved with `.er_save()`, printed below the tree under its title.
+/// An erased error with its sub errors and saved reports.
+#[must_use]
+pub struct ErBranch {
+    pub error: ErValue,
+    pub src_location: Option<ErSrcLocation>,
+    pub sub: Vec<ErSub>,
+}
+
+/// A Result and an Option merged by `.er_flat()`, ready for `.er(..)`.
+#[must_use]
+pub struct ErFlat<T> {
+    pub result: Result<T, Option<ErBranch>>,
+}
+
+/// A sub branch or a saved report, in the order it was added.
+pub enum ErSub {
+    Branch(ErBranch),
+    Saved(Box<ErSaved>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ErLevel<'a> {
+    pub frozen: &'a [ErSub],
+    pub local: &'a [ErSub],
+}
+
+/// A report you saved with `.er_save()`, printed under the error that saved it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ErSaved {
     pub title: String,
     pub kind: ErSavedKind,
 }
 
-/// An error or fields with a report saved on them, `er_bail!(SyncErr::server(code).er_save("server", report))`.
+/// Notes added to a Result whose error holds a report or a borrowed tree.
 #[must_use]
-pub struct ErErrorWithSaved<T> {
+pub struct ErSavedResult<T> {
     pub value: T,
-    pub saved: ErSavedList,
+    pub saved: Vec<ErSaved>,
 }
-
-/// Everything saved with `.er_save()`. Loop over it or index it like a slice, `for saved in &tree.saved`.
-#[derive(Clone, Debug, Default)]
-pub struct ErSavedList(pub Option<Shared<Vec<ErSaved>>>);
 
 /// What got saved with `.er_save()`.
 #[derive(Clone, Debug)]
@@ -99,4 +120,11 @@ pub enum ErSavedKind {
     Snapshot(ErSnapshot),
     #[cfg(feature = "stack_traces")]
     StackTrace(Arc<Backtrace>),
+}
+
+/// A panic payload from `join()` or `catch_unwind` with its text if it had any.
+/// Use it as a field on your error with `.er_val(|panic| (name, panic))`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ErPanic {
+    pub message: Option<String>,
 }

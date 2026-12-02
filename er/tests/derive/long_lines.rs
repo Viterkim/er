@@ -2,7 +2,7 @@ use er::*;
 use std::fmt;
 
 #[derive(Default, ErFormat)]
-#[er(no_constructors)]
+#[er(no_new)]
 pub struct Wide {
     pub field0: u8,
     pub field1: u8,

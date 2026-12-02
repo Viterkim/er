@@ -12,7 +12,7 @@ impl compile_tests::BoundaryError for ResponseErrWrap {
 }
 
 #[derive(Er)]
-#[er(wrap(name = __ErNodeRoot, output = report))]
+#[er(wrap(name = __ErBranchRoot, output = report))]
 pub struct LocalErr(pub std::rc::Rc<u8>);
 
 #[allow(non_camel_case_types)]
@@ -36,9 +36,9 @@ pub fn main() {
     let text = String::from("borrowed");
     let tree = ErTree {
         top: BorrowedResponse { text: &text },
-        nodes: Vec::new(),
-        saved: ErSavedList::default(),
-        src_location: core::panic::Location::caller(),
+        sub: Vec::new(),
+
+        src_location: None,
     };
     let wrapped = BorrowedResponseWrap::from(tree);
 
@@ -56,7 +56,7 @@ pub fn main() {
     let _ = wrapped.er_snapshot();
     let _ = wrapped.try_for_each_line(|_| Err(85));
 
-    let local = __ErNodeRoot::from(LocalErr::new(std::rc::Rc::new(7)));
+    let local = __ErBranchRoot::from(LocalErr::new(std::rc::Rc::new(7)));
     assert!(local.er_report().to_string().contains("LocalErr(7)"));
 
     // Wrap from another crate, its tree is still public.
@@ -73,6 +73,6 @@ pub fn main() {
     assert_eq!(foreign.to_string(), "ResponseErr");
     assert!(foreign.source().is_none());
     assert!(wrapped.er_report().contains("formatting"));
-    let result = Err::<(), _>(wrapped).er_wrap(BoundaryErr::new);
+    let result = Err::<(), _>(wrapped).er_tree().er(BoundaryErr::new);
     assert!(result.is_err_and(|tree| tree.er_contains::<core::fmt::Error>()));
 }

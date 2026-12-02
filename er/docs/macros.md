@@ -1,78 +1,39 @@
 # Macros
 
-Checkout the main examples.md doc for patterns to use, this is mostly just for the macros specifically. 
+Check out the main examples.md doc for patterns to use, this is mostly just for the macros specifically.
 
 ## Constructors
 
-Both `Er` and `ErFormat` generate `new` for structs and snake_case methods for enum variants. The arguments follow field order, with conversions such as `&str` into `String` done for you. Primitive numbers take their exact type so integer literals pick up the field's type, and you can put `#[er(exact)]` on any field if you want it to take its exact type without `Into`.
+Both `Er` and `ErFormat` give structs a `new` and enum variants a method named after the variant.
 
 ```rust,ignore
-// You write this
-#[derive(Er)]
-pub struct StartErr;
-// You get this
-impl StartErr {
-    #[must_use]
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-// You write this
-#[derive(Er)]
-pub struct PortErr(pub String);
-// You get this
-impl PortErr {
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        let value = value.into();
-        Self(value)
-    }
-}
-
-// You write this
 #[derive(Er)]
 pub struct FindErr {
     pub query: String,
     pub account: u64,
 }
-// You get this
-impl FindErr {
-    #[must_use]
-    pub fn new(query: impl Into<String>, account: u64) -> Self {
-        let query = query.into();
-        Self { query, account }
-    }
-}
 
-// You write this
+FindErr::new("settings", 85);
+
 #[derive(Er)]
 pub enum ModeErr {
     Missing,
     Unknown { input: String },
 }
-// You get this
-impl ModeErr {
-    #[must_use]
-    pub fn missing() -> Self {
-        Self::Missing
-    }
 
-    #[must_use]
-    pub fn unknown(input: impl Into<String>) -> Self {
-        let input = input.into();
-        Self::Unknown { input }
-    }
-}
+ModeErr::missing();
+ModeErr::unknown("turbo");
 ```
 
-`#[er(src_location)]` fills a standard `Location` reference at construction, leaving that field out of the arguments (works without the `src_locations` feature too). You'll want to pass it in a closure like `.er(|| LocErr::new())` so the location points to your call site.
+The arguments follow field order. Here `"settings"` becomes a `String`, and `85` gets its type from `account`. You can add `#[er(exact)]` on a field if you want it to take its exact type without `Into`.
 
-The tuple helpers use those same field conversions when an error happens. On struct fields, `#[er(default)]` lets the tuple stop early, the marked fields go last and the ones you leave out get `Default::default()`, or your expression with `#[er(default = make_data())]`. `new(...)` still takes every field.
+With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, while `new` still takes all fields.
 
-`#[er(no_constructors)]` turns off the named constructors and the struct's field helpers, including `.er(())`.
+`#[er(src_location)]` fills a `Location` for you, even with the `src_locations` feature off. `.er(..)`, `new` and `er_bail!` all fill it with the line you called them from.
 
-The derives call er's own items through `::er`, so a renamed er needs `#[er(crate = other_name)]`.
+Use `#[er(no_new)]` on a type (or a single enum variant) to turn off generated constructors and write your own.
+
+If you renamed the `er` dependency in Cargo.toml, add `#[er(crate = other_name)]`.
 
 ## Wrap
 
@@ -92,45 +53,49 @@ pub struct BaseErrWrap {
 }
 ```
 
-Let's look at the `Axum` example, where we own `BaseErrWrap` and can implement Axum's `IntoResponse` for it.
+Let's look at an `Axum` handler, where we own `HandlerErrWrap` and can implement Axum's `IntoResponse` for it.
 
 ```rust
 use axum::{
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 
 #[derive(Er)]
-#[er(wrap(name = BaseErrWrap))] // Is the default name, but written out here for the example
-pub struct BaseErr {
-    pub input: String,
+#[er(wrap)]
+pub enum HandlerErr {
+    NotFound,
+    Internal,
 }
 
 // ? turns the normal Er tree into our Wrap
-pub fn read_port(input: &str) -> Result<u16, BaseErrWrap> {
-    let port = input.parse().er(input)?;
-    Ok(port)
+pub async fn handler(Path(name): Path<String>) -> Result<String, HandlerErrWrap> {
+    let value = lookup(&name).er(HandlerErr::not_found)?;
+    Ok(value)
 }
 
-impl IntoResponse for BaseErrWrap {
+impl IntoResponse for HandlerErrWrap {
     fn into_response(self) -> Response {
-        let response = (StatusCode::BAD_REQUEST, "invalid port");
-        response.into_response()
+        let status = match self.tree.top {
+            HandlerErr::NotFound => StatusCode::NOT_FOUND,
+            HandlerErr::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+
+        (status, self.tree.top.to_string()).into_response()
     }
 }
 ```
 
 Wrap and its Results still work with `.er()` and `.er_report()`. `.into()` works too, from a plain error or a tree.
 
-If you need Display/Debug on the Wrap itself you can add `output = report` or `output = top` (Axum doesn't care).
-
-If the `er` crate has another name, give Wrap its path with `#[er(crate = other_name, wrap)]`.
+If the foreign API needs Display/Debug on the Wrap itself, add `output = report` or `output = top` (Axum doesn't care).
 
 ## Source
 
-`#[er(source)]` exposes one cause per struct or variant. Er prints the cause below the error, so it leaves the field out of the parent's default Display and Debug. `#[er(source, show_in_parent)]` prints it inside the parent too, handy when someone prints just that error. An explicit format can use the field as well.
+`#[er(source)]` marks a field as `Error::source()`. Er prints the cause underneath, so it leaves the field out of the parent's default output (use `#[er(source, show_in_parent)]` if you want it printed in the parent too).
 
-Works with `Option`, `Box`, `Rc`, `Arc` and `ErShared`. For a pointer type alias like `type Cause<E> = Arc<E>`, add `#[er(source(deref))]`.
+Works with `Option`, `Box`, `Rc`, `Arc` and `ErShared`. For a pointer type alias like `type Cause<E> = Arc<E>`, add `#[er(source(deref))]` so the derive dereferences it.
 
 ## Generated code
 
@@ -175,41 +140,41 @@ The derive writes those impls. `.er()` comes from the `er` lib as an extension t
 
 Enums get a constructor per variant.
 
-Fields are debug printed by default, foreign types too. In `#[er(format = "{input}")]`, `input` uses Display, or the classic `{input:?}` for Debug. Templates can access nested fields too, like `{oldest.0}` or `{details.message}`. `skip` leaves a field out, `censor` prints `*CENSORED*`.
+Fields are debug printed by default, foreign types too. In `#[er(fmt = "{input}")]`, `input` uses Display, or the classic `{input:?}` for Debug. Templates can access nested fields too, like `{oldest.0}` or `{details.message}`. `fmt_skip` leaves a field out, `fmt_censor` prints `*CENSORED*`.
 
-`format` sets both Display and Debug, or you can override just one with `display` or `debug` and leave the other alone:
+`fmt` sets both Display and Debug, or you can override just one with `fmt_display` or `fmt_debug` and leave the other alone:
 
 ```rust
 #[derive(Er)]
-#[er(display = "couldn't read {path:?}")]
+#[er(fmt_display = "couldn't read {path:?}")]
 pub struct ReadErr {
     pub path: PathBuf,
     pub attempts: u8,
 }
 ```
 
-Display prints the short message, Debug still prints `ReadErr { path: ..., attempts: ... }`. An explicit `display` or `debug` also overrides a shared `format`, regardless of attribute order. On enums you can put string formats on each variant that needs one.
+Display prints the short message, Debug still prints `ReadErr { path: ..., attempts: ... }`. On enums you can put string formats on each variant that needs one.
 
-You can use `display_alt` for `{err:#}` while normal Display and Debug keep their output:
+You can use `fmt_display_alt` for `{err:#}` while normal Display and Debug keep their output:
 
 ```rust
 #[derive(Er)]
-#[er(format = "couldn't connect", display_alt = "couldn't connect to {host}, tried {attempts} times")]
+#[er(fmt = "couldn't connect", fmt_display_alt = "couldn't connect to {host}, tried {attempts} times")]
 pub struct ConnectErr {
     pub host: String,
     pub attempts: u8,
 }
 ```
 
-`{err}` and both Debug forms print `couldn't connect`. `{err:#}` prints `couldn't connect to db.local, tried 3 times`. Enum variants inherit it unless they set their own.
+`{err}` and `{err:?}` print `couldn't connect`, while `{err:#}` prints `couldn't connect to db.local, tried 3 times`.
 
-Each setting can also take a formatting function instead of a string, like `#[er(display_alt = Self::details)]`. It gets `&Self` and `&mut fmt::Formatter<'_>` and returns `fmt::Result`.
+All of these can also take a formatting fn instead of a string, like `#[er(fmt_display_alt = Self::details)]`.
 
 `ErFormat` gives the same constructors and Debug/Display, but no Error. Useful for structs inside your error.
 
 ## Wrap with std_error
 
-! WARNING ! Only add `std_error` with `output` if the foreign trait needs `Error` on the Wrap itself (Axum doesn't). When that Wrap comes back, use the Wrap helpers below or `.er_find()` won't see the errors inside it!
+! WARNING ! Only add `std_error` with `output` if the foreign trait needs `Error` on the Wrap itself (Axum doesn't). When that Wrap comes back it's just one more `Error` to er, so take the tree out first with `.er_tree()` or `.er_find()` won't see the errors inside it!
 
 ```rust
 #[derive(Er)]
@@ -222,7 +187,7 @@ pub fn handler(input: &str) -> Result<u16, HandlerError> {
 }
 ```
 
-When you get its Result back, you can use this instead of `.er()`:
+When you get its Result back, you can pull the tree out with `.er_tree()` and use the normal methods:
 
 ```rust
 #[derive(Er)]
@@ -231,10 +196,6 @@ pub struct RequestErr {
 }
 
 pub fn request(input: &str) -> ErResult<u16, RequestErr> {
-    handler(input).er_wrap(input)
+    handler(input).er_tree().er(input)
 }
 ```
-
-If you need the old top, you can use `.er_with_wrap(|err| fields)`.
-
-This needs your actual Wrap back. If another lib boxed it, downcast it first.

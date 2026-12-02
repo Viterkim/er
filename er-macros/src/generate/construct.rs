@@ -1,31 +1,41 @@
-use super::replace_self::ReplaceSelf;
-use crate::fields::with_fields;
-use crate::input::{Case, Field, Input, attrs::FieldDefault, format::FormatBody};
-use crate::names::{binding, plain, shield_bindings, snake_case};
-use proc_macro2::TokenStream;
+use super::{impl_scope, replace_self::ReplaceSelf};
+use crate::fields::{FieldValue, option_inner, with_fields};
+use crate::input::{Case, Constructors, Field, Input, attrs::FieldDefault, format::FormatBody};
+use crate::names::{binding, is_snake_case, plain, shield_bindings, snake_case};
+use proc_macro2::{Delimiter, Group, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use std::collections::HashSet;
-use syn::fold::Fold as _;
-use syn::{Data, GenericParam, Generics, Ident, Path};
+use syn::visit_mut::VisitMut as _;
+use syn::{GenericParam, Generics, Ident, Path};
 
-pub fn methods_in_scope(
+pub fn implementations(
     input: &Input<'_>,
+    with_fields: bool,
     bindings: &mut Vec<Ident>,
 ) -> syn::Result<(TokenStream, TokenStream)> {
-    let before = bindings.len();
-    let methods = methods(input, bindings)?;
-
-    if bindings.len() == before {
-        Ok((TokenStream::new(), methods))
-    } else {
-        Ok((methods, TokenStream::new()))
+    if input.options.no_new {
+        return Ok((TokenStream::new(), TokenStream::new()));
     }
+
+    let mut field_names = Vec::new();
+    let mut methods = methods(input, &mut field_names)?;
+    let (mut defaults, fields) = if with_fields {
+        from_fields(input, &input.options.er_path, &field_names, bindings)
+    } else {
+        (TokenStream::new(), TokenStream::new())
+    };
+
+    if field_names.is_empty() {
+        defaults.extend(fields);
+        return Ok((defaults, methods));
+    }
+
+    methods.extend(fields);
+    defaults.extend(scoped(input, &field_names, methods));
+    Ok((defaults, TokenStream::new()))
 }
 
 pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<TokenStream> {
-    if input.options.no_constructors {
-        return Ok(TokenStream::new());
-    }
     let name = &input.item.ident;
     let (impl_generics, type_generics, where_clause) = input.item.generics.split_for_impl();
     let variants: HashSet<_> = input
@@ -39,7 +49,12 @@ pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<Toke
     let into = quote!(::core::convert::Into);
 
     for case in &input.cases {
-        let (method, target) = if let Some(variant) = case.variant {
+        let vis = match case.constructors {
+            Constructors::TypeVisibility => &input.item.vis,
+            Constructors::Restricted(vis) => vis,
+            Constructors::Disabled | Constructors::NonExhaustive => continue,
+        };
+        let (doc, method, target) = if let Some(variant) = case.variant {
             let text = snake_case(&plain(variant));
             if !method_names.insert(text.clone()) || variants.contains(&text) {
                 return Err(syn::Error::new_spanned(
@@ -51,16 +66,21 @@ pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<Toke
             }
 
             let method = Ident::new_raw(&text, variant.span());
-            (method, quote!(Self::#variant))
+            let doc = format!("Creates `{name}::{variant}`.");
+            (doc, method, quote!(Self::#variant))
         } else {
-            (format_ident!("new"), quote!(Self))
+            (
+                format!("Creates a new `{name}`."),
+                format_ident!("new"),
+                quote!(Self),
+            )
         };
 
         let mut parameters = Vec::with_capacity(case.fields.len());
-        let mut values = Vec::with_capacity(case.fields.len());
+        let mut arguments = Vec::with_capacity(case.fields.len());
         for (index, field) in case.fields.iter().enumerate() {
             if field.options.src_location {
-                values.push(quote!(::core::panic::Location::caller()));
+                arguments.push(None);
                 continue;
             }
 
@@ -68,94 +88,120 @@ pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<Toke
             let ty = &field.item.ty;
             if field.options.exact {
                 parameters.push(quote!(#argument: #ty));
-                values.push(quote!(#argument));
             } else {
                 parameters.push(quote!(#argument: impl #into<#ty>));
-                values.push(quote!(#into::into(#argument)));
             }
-            bindings.push(argument);
+            arguments.push(Some(argument));
         }
+
+        let values: Vec<_> = case
+            .fields
+            .iter()
+            .zip(&arguments)
+            .map(|(field, argument)| match argument {
+                None => FieldValue::Tokens(quote!(::core::panic::Location::caller())),
+                Some(argument) if field.options.exact => FieldValue::Binding(argument),
+                Some(argument) => FieldValue::Tokens(quote!(#into::into(#argument))),
+            })
+            .collect();
+
         let tracking = caller_tracking(case);
         let body = with_fields(case, target, &values);
+        bindings.extend(arguments.into_iter().flatten());
+        let wide = (parameters.len() > 7).then(|| quote!(#[allow(clippy::too_many_arguments)]));
 
         methods.extend(quote! {
+            #[doc = #doc]
             #must_use
             #tracking
-            pub fn #method(#(#parameters),*) -> Self {
+            #wide
+            #vis fn #method(#(#parameters),*) -> Self {
                 #body
             }
         });
     }
 
+    if methods.is_empty() {
+        return Ok(TokenStream::new());
+    }
+
+    let methods = Group::new(Delimiter::Brace, methods);
     Ok(quote! {
-        #[allow(clippy::too_many_arguments, unreachable_code)]
-        impl #impl_generics #name #type_generics #where_clause {
-            #methods
-        }
+        #[automatically_derived]
+        impl #impl_generics #name #type_generics #where_clause #methods
     })
 }
 
 fn argument_name(input: &Input<'_>, case: &Case<'_>, index: usize, field: &Field<'_>) -> Ident {
     let name = match &field.item.ident {
-        Some(name) => name.clone(),
+        Some(name) => {
+            let mut argument = name.clone();
+            argument.set_span(Span::mixed_site());
+            argument
+        }
         None if case.fields.len() == 1 => format_ident!("value"),
         None => format_ident!("value{index}"),
     };
     let text = plain(&name);
-    if snake_case(&text) != text || input.scope_names.contains(&text) {
+    if input.scope_names.opaque || !is_snake_case(&text) || input.scope_names.names.contains(&text)
+    {
         binding(&input.names, &format!("__er_arg_{index}"))
     } else {
         name
     }
 }
 
-/// The `.er(fields)` helpers, the defaults one first and the full tuple one second.
-/// They come apart because the defaults one holds the user's default expressions, see `scoped`.
 pub fn from_fields(
     input: &Input<'_>,
     er_path: &Path,
+    arguments: &[Ident],
     bindings: &mut Vec<Ident>,
 ) -> (TokenStream, TokenStream) {
-    match &input.item.data {
-        Data::Struct(_) if !input.options.no_constructors => {}
-        Data::Enum(_) | Data::Struct(_) | Data::Union(_) => {
-            return (TokenStream::new(), TokenStream::new());
-        }
-    }
+    let Some(case) = input.cases.first().filter(|case| {
+        case.variant.is_none()
+            && match case.constructors {
+                Constructors::TypeVisibility => true,
+                Constructors::Restricted(_)
+                | Constructors::NonExhaustive
+                | Constructors::Disabled => false,
+            }
+    }) else {
+        return (TokenStream::new(), TokenStream::new());
+    };
 
     let name = &input.item.ident;
     let mut generics = input.item.generics.clone();
     let (_, type_generics, _) = input.item.generics.split_for_impl();
-    let case = &input.cases[0];
 
-    let mut types = Vec::with_capacity(case.fields.len());
-    let mut arguments = Vec::with_capacity(case.fields.len());
+    let fields = case
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| !field.options.src_location)
+        .collect::<Vec<_>>();
+    let mut types = Vec::with_capacity(fields.len());
     let mut bounds = Vec::new();
-    for (index, field) in case.fields.iter().enumerate() {
-        if field.options.src_location {
-            continue;
-        }
-
-        let (ty, bound) = input_type(index, field, &mut generics, &input.names);
+    for &(index, field) in &fields {
+        let exact = exact_input(input, field, fields.len());
+        let (ty, bound) = input_type(index, field, &mut generics, &input.names, exact);
         types.push(ty);
         bounds.extend(bound);
-        arguments.push(argument_name(input, case, index, field));
     }
+
     let payload = tuple_input(&types);
     let tracking = caller_tracking(case);
     let (impl_generics, _, _) = generics.split_for_impl();
     let where_clause = where_with(&generics, &bounds);
 
-    let pattern = tuple_input(&arguments);
-
-    let defaults = from_defaults(input, case, er_path, bindings);
-
-    let field_target = field_target(input, er_path, quote!(#er_path::er_internal::ErFields));
+    let pattern = tuple_input(arguments);
+    let defaults = from_defaults(input, case, er_path, bindings, &fields);
+    let field_target = field_target(input, er_path, None);
 
     let fields = quote! {
         #field_target
-        impl #impl_generics #er_path::er_internal::ErFromFields<#payload, #er_path::er_internal::ErFields> for #name #type_generics #where_clause {
-            #[allow(unreachable_code)]
+        #[automatically_derived]
+        impl #impl_generics #er_path::er_internal::ErFromFields<#payload> for #name #type_generics #where_clause {
+            #[inline]
             #tracking
             fn er_from_fields(#pattern: #payload) -> Self {
                 Self::new(#(#arguments),*)
@@ -166,11 +212,6 @@ pub fn from_fields(
     (defaults, fields)
 }
 
-/// Constructor arguments are named after the fields, and a constant with that name would turn the argument
-/// into a pattern, so those names get shielded. The shield is an import of `drop` under each name though, and
-/// a macro inside a user's default expression that calls `check(..)` next to a field named `check` would quietly
-/// call `drop`. So with a default expression or a format function around, the field names only get shielded in
-/// a scope of their own. Without one, the shields can sit next to everything else and save a `const` item.
 fn has_user_code(input: &Input<'_>) -> bool {
     input.cases.iter().any(|case| {
         let formats = &case.formats;
@@ -200,25 +241,17 @@ fn has_user_code(input: &Input<'_>) -> bool {
 }
 
 pub fn scoped(input: &Input<'_>, field_names: &[Ident], items: TokenStream) -> TokenStream {
-    if field_names.is_empty() || items.is_empty() {
-        return items;
-    }
-
+    // A field named `check` imports `drop as check`. Keep it out of user code like `#[er(default = check())]`.
     let shields = shield_bindings(field_names);
-    if !has_user_code(input) {
-        return quote!(#shields #items);
-    }
-
-    quote! {
-        const _: () = {
-            #shields
-
-            #items
-        };
+    if has_user_code(input) {
+        impl_scope([shields, items])
+    } else {
+        [shields, items].into_iter().collect()
     }
 }
 
-fn field_target(input: &Input<'_>, er_path: &Path, form: TokenStream) -> TokenStream {
+fn field_target(input: &Input<'_>, er_path: &Path, form: Option<&TokenStream>) -> TokenStream {
+    let form = form.map(|form| quote!(, #form));
     let name = &input.item.ident;
     let (_, type_generics, _) = input.item.generics.split_for_impl();
     let target = quote!(#name #type_generics);
@@ -227,59 +260,52 @@ fn field_target(input: &Input<'_>, er_path: &Path, form: TokenStream) -> TokenSt
     let mut generics = input.item.generics.clone();
     if input.names.contains("Self") {
         let original = syn::parse_quote!(#target);
-        generics = ReplaceSelf {
+        ReplaceSelf {
             original: &original,
         }
-        .fold_generics(generics);
+        .visit_generics_mut(&mut generics);
     }
-    generics
-        .params
-        .push(GenericParam::Type(payload.clone().into()));
-    let (impl_generics, _, _) = generics.split_for_impl();
-    let accepts = quote!(#target: #er_path::er_internal::ErFromFields<#payload, #form>);
-    let where_clause = where_with(&generics, &[accepts]);
+    let impl_generics = if generics.params.is_empty() {
+        quote!(<#payload>)
+    } else {
+        generics
+            .params
+            .push(GenericParam::Type(payload.clone().into()));
+        let (params, _, _) = generics.split_for_impl();
+        quote!(#params)
+    };
+    let predicates = generics
+        .where_clause
+        .iter()
+        .flat_map(|clause| &clause.predicates);
 
     quote! {
-        impl #impl_generics #er_path::er_internal::ErFieldsFor<#target, #form>
-            for #er_path::er_internal::ErFieldInput<#payload> #where_clause {}
+        impl #impl_generics #er_path::er_internal::ErFieldsFor<#target #form>
+            for #er_path::er_internal::ErFieldInput<#payload>
+        where #(#predicates,)* #target: #er_path::er_internal::ErFromFields<#payload #form> {}
     }
 }
 
-pub struct FieldInputs {
-    pub types: Vec<TokenStream>,
-    pub bounds: Vec<TokenStream>,
-    pub bindings: Vec<Ident>,
-    pub values: Vec<TokenStream>,
-}
-
-pub fn field_inputs<'a, 'item: 'a>(
-    fields: impl Iterator<Item = (usize, &'a Field<'item>)>,
-    generics: &mut Generics,
-    reserved: &HashSet<String>,
-) -> FieldInputs {
-    let mut inputs = FieldInputs {
-        types: Vec::new(),
-        bounds: Vec::new(),
-        bindings: Vec::new(),
-        values: Vec::new(),
-    };
-
-    for (index, field) in fields {
-        let (ty, bound) = input_type(index, field, generics, reserved);
-        let value = binding(reserved, &format!("__er_value_{index}"));
-        let expression = if field.options.exact {
-            quote!(#value)
-        } else {
-            quote!(::core::convert::Into::into(#value))
+fn strip_parens(mut ty: &syn::Type) -> &syn::Type {
+    loop {
+        ty = match ty {
+            syn::Type::Paren(paren) => &paren.elem,
+            syn::Type::Group(group) => &group.elem,
+            _ => return ty,
         };
+    }
+}
 
-        inputs.types.push(ty);
-        inputs.bounds.extend(bound);
-        inputs.bindings.push(value);
-        inputs.values.push(expression);
+// () means "use the defaults" even when the sole defaulted field is Option<()>.
+fn exact_input(_input: &Input<'_>, field: &Field<'_>, supplied: usize) -> bool {
+    if field.options.exact || supplied != 1 || field.options.default.is_none() {
+        return field.options.exact;
     }
 
-    inputs
+    let Some(inner) = option_inner(strip_parens(&field.item.ty)) else {
+        return false;
+    };
+    matches!(strip_parens(inner), syn::Type::Tuple(tuple) if tuple.elems.is_empty())
 }
 
 pub fn input_type(
@@ -287,9 +313,10 @@ pub fn input_type(
     field: &Field<'_>,
     generics: &mut Generics,
     reserved: &HashSet<String>,
+    exact: bool,
 ) -> (TokenStream, Option<TokenStream>) {
     let ty = &field.item.ty;
-    if field.options.exact {
+    if exact {
         return (quote!(#ty), None);
     }
 
@@ -322,24 +349,25 @@ pub fn tuple_input<T: ToTokens>(items: &[T]) -> TokenStream {
     }
 }
 
-pub fn default_value(field: &Field<'_>, generics: &mut Generics) -> Option<TokenStream> {
-    if field.options.src_location {
-        return Some(quote!(::core::panic::Location::caller()));
-    }
-
-    match &field.options.default {
-        Some(FieldDefault::Trait) => {
-            let ty = &field.item.ty;
-            generics
-                .make_where_clause()
-                .predicates
-                .push(syn::parse_quote!(
-                    #ty: ::core::default::Default
-                ));
-            Some(quote!(<#ty as ::core::default::Default>::default()))
+fn default_value(default: &FieldDefault, ty: &syn::Type) -> TokenStream {
+    match default {
+        FieldDefault::Trait => quote!(<#ty as ::core::default::Default>::default()),
+        FieldDefault::Expression(expression @ (syn::Expr::Lit(_) | syn::Expr::Path(_))) => {
+            quote!(#expression)
         }
-        Some(FieldDefault::Expression(expression)) => Some(quote!(#expression)),
-        None => None,
+        // A default can return the whole error. Give rustc another path through the struct literal
+        // so it doesn't flag our generated fields as unreachable on 1.89.
+        FieldDefault::Expression(expression) => quote! {
+            '__er_default: {
+                {
+                    use ::core::mem::drop as __er_default_value;
+                    if let ::core::option::Option::Some(__er_default_value) = ::core::option::Option::<#ty>::None {
+                        break '__er_default __er_default_value;
+                    }
+                }
+                #expression
+            }
+        },
     }
 }
 
@@ -348,17 +376,18 @@ pub fn from_defaults(
     case: &Case<'_>,
     er_path: &Path,
     bindings: &mut Vec<Ident>,
+    fields: &[(usize, &Field<'_>)],
 ) -> TokenStream {
-    let defaults = case
-        .fields
+    let defaults = fields
         .iter()
-        .filter(|field| field.options.default.is_some())
+        .filter(|(_, field)| field.options.default.is_some())
         .count();
 
-    // One impl per number of defaults given, they're the last fields so each one leaves out a few more from
-    // the end. Giving all of them is the `ErFields` impl.
     (0..defaults)
-        .map(|given| from_some_defaults(input, case, er_path, bindings, given))
+        .map(|given| {
+            let (supplied, omitted) = fields.split_at(fields.len() - defaults + given);
+            from_some_defaults(input, case, er_path, bindings, given, supplied, omitted)
+        })
         .collect()
 }
 
@@ -368,54 +397,75 @@ fn from_some_defaults(
     er_path: &Path,
     bindings: &mut Vec<Ident>,
     given: usize,
+    supplied: &[(usize, &Field<'_>)],
+    omitted: &[(usize, &Field<'_>)],
 ) -> TokenStream {
     let name = &input.item.ident;
     let mut generics = input.item.generics.clone();
     let (_, type_generics, _) = input.item.generics.split_for_impl();
 
-    let mut defaults_left = given;
-    let arguments: Vec<_> = case
-        .fields
-        .iter()
-        .enumerate()
-        .filter(|(_, field)| !field.options.src_location)
-        .filter(|(_, field)| match field.options.default {
-            Some(_) if defaults_left == 0 => false,
-            Some(_) => {
-                defaults_left -= 1;
-                true
-            }
-            None => true,
-        })
-        .collect();
-    let inputs = field_inputs(arguments.iter().copied(), &mut generics, &input.names);
+    let mut arguments = Vec::new();
+    let mut types = Vec::new();
+    let mut bounds = Vec::new();
+    let mut next_types = Vec::new();
+    let mut values = Vec::new();
 
-    let mut values = vec![TokenStream::new(); case.fields.len()];
-    for (index, field) in case.fields.iter().enumerate() {
-        if let Some(value) = default_value(field, &mut generics) {
-            values[index] = value;
+    for &(index, field) in supplied {
+        let field_ty = &field.item.ty;
+        let exact = exact_input(input, field, supplied.len());
+        let (ty, bound) = input_type(index, field, &mut generics, &input.names, exact);
+        let argument = binding(&input.names, &format!("__er_value_{index}"));
+        let value = if exact {
+            quote!(#argument)
+        } else {
+            quote!(::core::convert::Into::into(#argument))
+        };
+
+        types.push(ty);
+        bounds.extend(bound);
+        arguments.push(argument);
+        next_types.push(field_ty);
+        values.push(value);
+    }
+
+    for &(_, field) in omitted {
+        if matches!(field.options.default, Some(FieldDefault::Trait)) {
+            let ty = &field.item.ty;
+            bounds.push(quote!(#ty: ::core::default::Default));
         }
     }
-    for ((index, _), value) in arguments.iter().zip(inputs.values) {
-        values[*index] = value;
+
+    let first = omitted[0].1;
+    let field_ty = &first.item.ty;
+    if let Some(default) = &first.options.default {
+        values.push(default_value(default, field_ty));
+        next_types.push(field_ty);
     }
 
-    let body = with_fields(case, quote!(Self), &values);
+    let next = given + 1;
+    let next_form = if omitted.len() == 1 {
+        quote!(#er_path::er_internal::ErFields)
+    } else {
+        quote!(#er_path::er_internal::ErDefaults<#next>)
+    };
+    let next_payload = tuple_input(&next_types);
+    let next_arguments = tuple_input(&values);
+    let body = quote!(<Self as #er_path::er_internal::ErFromFields<#next_payload, #next_form>>::er_from_fields(#next_arguments));
     let (impl_generics, _, _) = generics.split_for_impl();
-    let where_clause = where_with(&generics, &inputs.bounds);
+    let where_clause = where_with(&generics, &bounds);
     let tracking = caller_tracking(case);
-    let payload = tuple_input(&inputs.types);
-    let pattern = tuple_input(&inputs.bindings);
-    bindings.extend(inputs.bindings);
+    let payload = tuple_input(&types);
+    let pattern = tuple_input(&arguments);
+    bindings.extend(arguments);
 
     let form = quote!(#er_path::er_internal::ErDefaults<#given>);
-    let field_target = field_target(input, er_path, form.clone());
+    let field_target = field_target(input, er_path, Some(&form));
 
     quote! {
         #field_target
+        #[automatically_derived]
         impl #impl_generics #er_path::er_internal::ErFromFields<#payload, #form> for #name #type_generics #where_clause {
-            // A default like `todo!()` would flag every field after it.
-            #[allow(unreachable_code)]
+            #[inline]
             #tracking
             fn er_from_fields(#pattern: #payload) -> Self {
                 #body

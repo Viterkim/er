@@ -10,7 +10,7 @@ pub struct EmptyNamed {}
 pub struct FileErr(pub String);
 
 #[derive(Er)]
-#[er(no_constructors)]
+#[er(no_new)]
 pub struct ManualEmpty;
 impl From<()> for ManualEmpty {
     fn from(_: ()) -> Self {
@@ -19,7 +19,7 @@ impl From<()> for ManualEmpty {
 }
 
 #[derive(ErFormat)]
-#[er(format = "{name}")]
+#[er(fmt = "{name}")]
 pub struct DefaultData<T> {
     pub name: String,
     #[er(default)]

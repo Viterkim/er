@@ -17,4 +17,6 @@ And doing an alias to E with E::invalid_port() is the same, so eh.
 
 ## Fix wrap / std_error, even though its a really rare edge case
 
-Make normal .er() work with a Wrap that has std_error. Right now it boxes the Wrap, so .er_find() sees the Wrap but can't see the errors inside it. .er_wrap() is the cope solution that sucks, but having to remember a different function is not good enough. Tried letting source() point back to the tree. Other libraries printed an extra cause, which we could live with, but detecting the Wrap calls source() on every ordinary error going into a node. Rejected that, Wrap shouldn't add runtime checks to everybody else's errors. Maybe Er can spot its own Wrap before boxing it, but how or is that gonna fuck up everything else.
+Right now `.er()` and `.er_add(wrapped)` just box a `std_error` Wrap, so with `output = report` the log looks fine while `.er_find()` completely misses the errors inside it. Having to remember `.er_tree()` first is still a cope solution that sucks.
+
+Tried a bunch of ways to unwrap it automatically and every one of them broke something else. Checking `source()` on the way in called it on every ordinary error, the `Unpin` trick broke `.er_add(SendError(wrapped))`, and checking while walking slowed down walking ordinary errors by 39% and broke once a sibling got added. Leaving it alone for now.

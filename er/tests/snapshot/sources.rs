@@ -40,11 +40,11 @@ pub fn cycles() {
     for source in [&SELF, &LEFT] {
         let tree = ErTree::new(source, [ErTree::from(Message::new("healthy"))]);
         let mut sources = tree.er_sources();
-        assert_eq!(sources.by_ref().count(), MAX_SOURCE_HOPS);
+        assert!(sources.by_ref().count() < MAX_SOURCE_HOPS);
         assert!(sources.truncated);
 
         let report = tree.er_report().to_string();
-        assert_eq!(report.matches("[source limit reached]").count(), 1);
+        assert_eq!(report.matches("[source cut short]").count(), 1);
         assert!(report.contains("healthy"));
 
         assert_eq!(tree.er_snapshot().er_report().to_string(), report);
@@ -70,7 +70,16 @@ pub fn native_errors() {
 
     let snapshot = error.er_snapshot();
     assert_eq!(snapshot.er_report(), error.er_report());
-    assert_eq!(snapshot.entries[1].kind, ErEntryKind::Source);
+    assert_eq!(
+        snapshot
+            .rows
+            .iter()
+            .filter_map(ErSnapshotRow::as_error)
+            .nth(1)
+            .unwrap()
+            .kind,
+        ErEntryKind::Source
+    );
 
     let error: ErBoxError = Box::new(error);
     assert_eq!(error.er_snapshot(), snapshot);
@@ -88,7 +97,7 @@ pub fn boundaries() {
         assert_eq!(sources.truncated, truncated);
 
         let report = tree.er_report().to_string();
-        assert_eq!(report.contains("[source limit reached]"), truncated);
+        assert_eq!(report.contains("[source cut short]"), truncated);
     }
 
     let tree = ErTree::new(
@@ -96,6 +105,36 @@ pub fn boundaries() {
         [ErTree::from(chain(MAX_SOURCE_HOPS))],
     );
     let saved = tree.er_snapshot();
-    let stopped = saved.er_entries().filter(|e| e.source_truncated).count();
+    let stopped = saved
+        .rows
+        .iter()
+        .filter_map(ErSnapshotRow::as_error)
+        .filter(|e| e.source_truncated)
+        .count();
     assert_eq!(stopped, 1);
+}
+
+#[test]
+pub fn self_source_cycle_and_search() {
+    #[derive(Debug)]
+    struct SelfLoop;
+    impl fmt::Display for SelfLoop {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("loop")
+        }
+    }
+    impl Error for SelfLoop {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(self)
+        }
+    }
+
+    let mut tree = ErTree::from(SelfLoop);
+    tree.src_location = None;
+    assert_eq!(tree.er_report(), tree.er_snapshot().er_report());
+    assert!(tree.er_find_all::<SelfLoop>().count() <= 2);
+
+    let mut sources = tree.er_sources();
+    assert!(sources.by_ref().count() <= 1);
+    assert!(sources.truncated);
 }

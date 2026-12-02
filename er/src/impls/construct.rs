@@ -1,16 +1,20 @@
 #[cfg(feature = "macros")]
 use crate::{
-    ErBailNodes, ErBailRoot, ErBailTree, ErNew, ErNewFields, ErNewPass, ErReadyTree, ErTree,
-    IntoErTree,
+    ErAddReady, ErAggregateAdd, ErBailBranches, ErBailRoot, ErBailTree, ErNew, ErNewFields,
+    ErNewPass, ErReadyTree, ErReportError, ErTree, IntoErTree,
 };
 use crate::{
-    ErBuildFrom, ErDefaults, ErErrorWithSaved, ErFieldInput, ErFields, ErFieldsFor, ErForm,
-    ErFromFields, ErMake, ErReady, ErValFields, ErValueForm, ErWhole, ErWithFields, ErWithSaves,
+    ErBuildFrom, ErDefaults, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErFromFields, ErMake,
+    ErReady, ErValFields, ErValueForm, ErWhole, ErWithFields,
 };
+
+#[cfg(feature = "macros")]
+use crate::ErBranch;
 use core::error::Error;
 use core::fmt;
 #[cfg(feature = "macros")]
 use core::marker::PhantomData;
+use core::mem::needs_drop;
 
 #[cfg(feature = "macros")]
 impl<T, E> ErBailTree<T> for ErTree<E>
@@ -23,7 +27,7 @@ where
     }
 }
 #[cfg(feature = "macros")]
-impl<P: ErReadyTree, T> ErBailNodes<ErBailRoot<P, ErReady>, T, ErReady> for u8
+impl<P: ErReadyTree, T> ErBailBranches<ErBailRoot<P, ErReady>, T, ErReady> for u8
 where
     ErTree<P::Top>: Into<T>,
 {
@@ -36,7 +40,7 @@ where
     }
 }
 #[cfg(feature = "macros")]
-impl<T, P, E, Form> ErBailNodes<ErBailRoot<P, ErFields>, T, (E, Form)> for u8
+impl<T, P, E, Form> ErBailBranches<ErBailRoot<P, ErFields>, T, (E, Form)> for u8
 where
     ErTree<E>: Into<T>,
     ErNew<P>: ErNewFields<E, Form>,
@@ -57,10 +61,51 @@ impl<P> ErNewPass<P> for ErNew<P> {
 }
 
 #[cfg(feature = "macros")]
+impl ErNew<ErBranch> {
+    pub fn __er_add_ready(self) -> ErBranch {
+        self.0
+    }
+
+    #[track_caller]
+    pub fn __er_add_items<I, Mode>(
+        mut self,
+        tag: impl ErAggregateAdd<I, Mode>,
+        items: I,
+    ) -> ErBranch {
+        tag.add(&mut self.0.sub, items);
+        self.0
+    }
+}
+#[cfg(feature = "macros")]
+impl<E> ErNew<ErTree<E>> {
+    pub fn __er_add_ready(self) -> ErTree<E> {
+        self.0
+    }
+}
+#[cfg(feature = "macros")]
+impl<E: ErReportError<Input>, Input> ErAddReady<Input> for ErNew<E> {
+    type Error = E;
+
+    fn __er_add_ready(self) -> ErTree<E> {
+        ErTree::from_top(self.0)
+    }
+}
+#[cfg(feature = "macros")]
 impl<T: IntoErTree> ErNew<T> {
     #[track_caller]
     pub fn __er_tree(self) -> ErNew<ErTree<T::Error>> {
         ErNew(self.0.into_er_tree())
+    }
+
+    #[track_caller]
+    pub fn __er_add_items<I, Mode>(
+        self,
+        tag: impl ErAggregateAdd<I, Mode>,
+        items: I,
+    ) -> ErTree<T::Error> {
+        let mut tree = self.0.into_er_tree();
+        tag.add(&mut tree.sub, items);
+        tree
     }
 }
 #[cfg(feature = "macros")]
@@ -91,15 +136,6 @@ impl<E: Error + 'static> ErReadyTree for E {
     }
 }
 #[cfg(feature = "macros")]
-impl<E: Error + 'static> ErReadyTree for ErErrorWithSaved<E> {
-    type Top = E;
-
-    #[track_caller]
-    fn into_ready_tree(self) -> ErTree<E> {
-        self.into_tree()
-    }
-}
-#[cfg(feature = "macros")]
 impl<E> ErReadyTree for ErTree<E> {
     type Top = E;
 
@@ -123,19 +159,10 @@ where
     F: FnOnce(()) -> P + ErMake<E, Mode>,
     E: Error + 'static,
 {
+    #[inline]
     #[track_caller]
     fn __er_finish(self) -> ErTree<E> {
-        self.0.er_make().into_tree()
-    }
-}
-#[cfg(feature = "macros")]
-impl<E, P, Form: ErValueForm> ErNewFields<E, (ErWithSaves, Form)> for ErNew<ErErrorWithSaved<P>>
-where
-    E: Error + ErFromFields<P, Form> + 'static,
-{
-    #[track_caller]
-    fn __er_finish(self) -> ErTree<E> {
-        self.0.build::<E, Form>().into_tree()
+        ErTree::from_top(self.0.er_make())
     }
 }
 
@@ -149,27 +176,24 @@ impl<A, P, Form: ErValueForm> ErBuildFrom<P, Form> for A
 where
     A: ErFromFields<P, Form>,
 {
+    #[inline]
     #[track_caller]
     fn er_build_from(fields: P) -> A {
         A::er_from_fields(fields)
     }
 }
 impl<A> ErBuildFrom<A, ErWhole> for A {
+    #[inline]
     fn er_build_from(error: A) -> A {
         error
     }
 }
 
 impl<A: Error, F: FnOnce() -> A> ErMake<A, ErReady> for F {
-    const COLD: bool = core::mem::needs_drop::<A>();
+    const COLD: bool = needs_drop::<A>();
+    #[inline]
     #[track_caller]
-    fn er_make(self) -> ErErrorWithSaved<A> {
-        ErErrorWithSaved::new(self())
-    }
-}
-impl<A, F: FnOnce() -> ErErrorWithSaved<A>> ErMake<A, (ErReady, ErWithSaves)> for F {
-    #[track_caller]
-    fn er_make(self) -> ErErrorWithSaved<A> {
+    fn er_make(self) -> A {
         self()
     }
 }
@@ -180,38 +204,27 @@ where
     ErFieldInput<P>: ErFieldsFor<A, Form>,
     A: ErBuildFrom<P, Form>,
 {
-    const COLD: bool = core::mem::needs_drop::<A>();
+    const COLD: bool = needs_drop::<A>();
 
+    #[inline]
     #[track_caller]
-    fn er_make(self) -> ErErrorWithSaved<A> {
-        ErErrorWithSaved::new(A::er_build_from(self(())))
-    }
-}
-impl<A, P, F, Form: ErForm> ErMake<A, (ErWithSaves, Form)> for F
-where
-    F: FnOnce(()) -> ErErrorWithSaved<P>,
-    ErFieldInput<P>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<P, Form>,
-{
-    #[track_caller]
-    fn er_make(self) -> ErErrorWithSaved<A> {
-        self(()).build()
+    fn er_make(self) -> A {
+        A::er_build_from(self(()))
     }
 }
 
-// When the fields don't fit, the message about ErMake says what to do, the one about a missing `Copy` deep inside
-// the tuple didn't.
+// Point mismatches at ErMake instead of a missing Copy inside a tuple.
 #[diagnostic::do_not_recommend]
 impl<A, P: Copy + fmt::Debug, Form: ErValueForm> ErMake<A, (Form,)> for P
 where
     A: ErFromFields<P, Form>,
 {
-    // Plain data is cheap to build in place. A String or PathBuf conversion isn't.
-    const COLD: bool = core::mem::needs_drop::<A>();
+    const COLD: bool = needs_drop::<A>();
 
+    #[inline]
     #[track_caller]
-    fn er_make(self) -> ErErrorWithSaved<A> {
-        ErErrorWithSaved::new(A::er_from_fields(self))
+    fn er_make(self) -> A {
+        A::er_from_fields(self)
     }
 }
 
@@ -223,22 +236,10 @@ where
 {
     type Input = Input;
 
+    #[inline]
     #[track_caller]
-    fn er_with_fields(self, error: &E) -> ErErrorWithSaved<A> {
-        ErErrorWithSaved::new(A::er_build_from(self(error)))
-    }
-}
-impl<E: ?Sized, A, P, F, Form: ErForm> ErWithFields<E, A, (ErWithSaves, Form)> for F
-where
-    F: FnOnce(&E) -> ErErrorWithSaved<P>,
-    ErFieldInput<P>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<P, Form>,
-{
-    type Input = ErErrorWithSaved<P>;
-
-    #[track_caller]
-    fn er_with_fields(self, error: &E) -> ErErrorWithSaved<A> {
-        self(error).build()
+    fn er_with_fields(self, error: &E) -> A {
+        A::er_build_from(self(error))
     }
 }
 impl<E, A, Input, F, Form: ErForm> ErValFields<E, A, Form> for F
@@ -249,21 +250,9 @@ where
 {
     type Input = Input;
 
+    #[inline]
     #[track_caller]
-    fn er_val_fields(self, value: E) -> ErErrorWithSaved<A> {
-        ErErrorWithSaved::new(A::er_build_from(self(value)))
-    }
-}
-impl<E, A, P, F, Form: ErForm> ErValFields<E, A, (ErWithSaves, Form)> for F
-where
-    F: FnOnce(E) -> ErErrorWithSaved<P>,
-    ErFieldInput<P>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<P, Form>,
-{
-    type Input = ErErrorWithSaved<P>;
-
-    #[track_caller]
-    fn er_val_fields(self, value: E) -> ErErrorWithSaved<A> {
-        self(value).build()
+    fn er_val_fields(self, value: E) -> A {
+        A::er_build_from(self(value))
     }
 }

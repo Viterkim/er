@@ -14,11 +14,10 @@ pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
         input.parse::<Token![,]>()?;
         let root: TokenTree = input.parse()?;
         input.parse::<Token![,]>()?;
-        let nodes: TokenStream = input.parse()?;
+        let branches: TokenStream = input.parse()?;
 
         Ok(quote! {{
             #shield
-            #[allow(unused_imports)]
             use #path::er_internal::ErNewPass as _;
 
             let #tree = #path::er_internal::ErNew(#root)
@@ -26,10 +25,10 @@ pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
                 .__er_factory()
                 .__er_tree()
                 .__er_bail_root();
-            let (#target, #tree) = #path::er_internal::ErBailNodes::prepare(0, #tree);
+            let (#target, #tree) = #path::er_internal::ErBailBranches::prepare(0, #tree);
 
             return ::core::result::Result::Err(
-                #path::er_internal::ErBailTree::finish(#path::er_add!(#tree, #nodes), #target),
+                #path::er_internal::ErBailTree::finish(#path::er_add!(#tree, #branches), #target),
             );
         }})
     };

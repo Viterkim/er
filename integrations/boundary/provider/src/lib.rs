@@ -5,15 +5,15 @@ pub struct ReadErr;
 
 #[derive(Er)]
 #[er(
-    format = "provider failed",
-    debug = "provider failed, secret {secret}",
-    display_alt = "{message}"
+    fmt = "provider failed",
+    fmt_debug = "provider failed, secret {secret}",
+    fmt_display_alt = "{message}"
 )]
 pub struct Failure<T = ()> {
     pub message: String,
-    #[er(default, skip)]
+    #[er(default, fmt_skip)]
     pub data: T,
-    #[er(default = String::from("secret sentinel"), censor)]
+    #[er(default = String::from("secret sentinel"), fmt_censor)]
     pub secret: String,
 }
 
@@ -27,7 +27,7 @@ type Cause<E> = std::sync::Arc<E>;
 
 #[derive(Er)]
 pub enum OpenError {
-    #[er(display = "access denied for {0}")]
+    #[er(fmt_display = "access denied for {0}")]
     Denied(String),
     Failed {
         #[er(source(deref))]
@@ -36,7 +36,7 @@ pub enum OpenError {
 }
 
 #[derive(Er)]
-#[er(no_constructors)]
+#[er(no_new)]
 pub struct ManualError {
     #[er(exact)]
     pub code: u16,
@@ -48,17 +48,17 @@ impl ManualError {
 }
 
 #[derive(Er)]
-#[er(no_constructors)]
+#[er(no_new)]
 pub struct NoConstructors {
     pub code: u8,
 }
 
 #[derive(ErFormat)]
-#[er(display = "revision {0}")]
+#[er(fmt_display = "revision {0}")]
 pub struct Revision(pub u64);
 
 #[derive(Er)]
-#[er(display = Self::summary)]
+#[er(fmt_display = Self::summary)]
 pub struct FunctionError {
     pub revision: Revision,
 }
@@ -69,7 +69,7 @@ impl FunctionError {
 }
 
 #[derive(Er)]
-#[er(format = "invalid {value:?} @ {location}")]
+#[er(fmt = "invalid {value:?} @ {location}")]
 pub struct LocatedError {
     pub value: String,
     #[er(src_location)]

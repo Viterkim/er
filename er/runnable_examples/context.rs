@@ -43,7 +43,7 @@ pub fn authenticate(machine: &str, token: &str) -> ErResult<(), AuthErr> {
 #[derive(Er)]
 pub struct ConfigErr {
     pub machine: String,
-    #[er(censor)]
+    #[er(fmt_censor)]
     pub token: String,
 }
 pub fn read_config(

@@ -4,15 +4,15 @@ use er::*;
 pub struct NotDisplay;
 
 #[derive(Er)]
-#[er(format = "{value}")]
+#[er(fmt = "{value}")]
 pub struct DisplayField { pub value: NotDisplay }
 
 #[derive(Er)]
-#[er(format = "{value:width$}")]
+#[er(fmt = "{value:width$}")]
 pub struct CountField { pub value: u8, pub width: String }
 
 #[derive(Er)]
-#[er(format = "{value:x}")]
+#[er(fmt = "{value:x}")]
 pub struct GenericField<T> { pub value: T }
 
 pub fn main() {

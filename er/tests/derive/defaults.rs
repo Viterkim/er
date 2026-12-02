@@ -11,7 +11,7 @@ fn label() -> String {
 }
 
 #[derive(Er)]
-#[er(format = "{path}")]
+#[er(fmt = "{path}")]
 struct Context<T> {
     path: String,
     #[er(default)]
@@ -103,7 +103,7 @@ fn fields() {
     }
 
     #[derive(Er)]
-    #[er(format = "{name}")]
+    #[er(fmt = "{name}")]
     struct Data {
         name: String,
         #[er(default = callback)]
@@ -131,6 +131,12 @@ fn fields() {
 }
 
 #[test]
+fn supplied_default() {
+    let result: ErResult<(), Context<Payload>> = Err("settings").er_val(|path| (path, Payload));
+    assert_eq!(result.unwrap_err().top.label, "fallback");
+}
+
+#[test]
 fn unit_field() {
     #[derive(Er)]
     struct Optional {
@@ -138,14 +144,18 @@ fn unit_field() {
         value: Option<()>,
     }
 
-    fn omitted() -> ErResult<(), Optional> {
-        Err(7_u8).er_val::<Optional, er::er_internal::ErDefaults<0>>(|_| ())
+    #[derive(Er)]
+    struct Generic<T> {
+        #[er(default)]
+        value: Option<T>,
     }
 
-    fn supplied() -> ErResult<(), Optional> {
-        Err(7_u8).er_val::<Optional, er::er_internal::ErFields>(|_| ())
-    }
+    let omitted: ErResult<(), Optional> = None::<()>.er(());
+    let generic_omitted: ErResult<(), Generic<u8>> = None::<()>.er(());
+    let generic_supplied: ErResult<(), Generic<u8>> = None::<()>.er(7u8);
 
-    assert!(omitted().unwrap_err().top.value.is_none());
-    assert_eq!(supplied().unwrap_err().top.value, Some(()));
+    assert_eq!(omitted.unwrap_err().top.value, None);
+    assert_eq!(generic_omitted.unwrap_err().top.value, None);
+    assert_eq!(generic_supplied.unwrap_err().top.value, Some(7));
+    assert_eq!(Optional::new(()).value, Some(()));
 }

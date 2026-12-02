@@ -1,5 +1,5 @@
 use crate::render::write_report;
-use crate::{ErBoxedInput, ErEntries, ErErrorPresentationExt, ErReportError, ErSnapshot};
+use crate::{ErBoxedInput, ErErrorPresentationExt, ErReportError, ErSnapshot};
 use alloc::boxed::Box;
 use alloc::string::String;
 use core::{error::Error, fmt};
@@ -7,16 +7,7 @@ use core::{error::Error, fmt};
 /// Print an error and its native sources.
 pub fn report_string(error: &(dyn Error + 'static)) -> String {
     let mut report = String::with_capacity(32);
-    if write_report(
-        &mut report as &mut dyn fmt::Write,
-        error,
-        &[],
-        &[],
-        &[],
-        None,
-    )
-    .is_err()
-    {
+    if write_report(&mut report as &mut dyn fmt::Write, error, &[], &[], None).is_err() {
         report.clear();
         report.push_str("ER_FMT_FAILED");
     }
@@ -25,9 +16,9 @@ pub fn report_string(error: &(dyn Error + 'static)) -> String {
 
 pub fn write_error_report(
     error: &(dyn Error + 'static),
-    writer: &mut (impl fmt::Write + ?Sized),
+    mut writer: &mut (impl fmt::Write + ?Sized),
 ) -> fmt::Result {
-    write_report(writer, error, &[], &[], &[], None)
+    write_report(&mut writer as &mut dyn fmt::Write, error, &[], &[], None)
 }
 
 impl<E: Error> ErErrorPresentationExt for E {
@@ -49,7 +40,7 @@ impl<E: Error> ErErrorPresentationExt for E {
     where
         Self: 'static,
     {
-        ErEntries::new(self, &[], None).into()
+        ErSnapshot::capture(self, &[], None)
     }
 }
 macro_rules! dyn_error {
@@ -64,7 +55,7 @@ macro_rules! dyn_error {
             }
 
             fn er_snapshot(&self) -> ErSnapshot {
-                ErEntries::new(self, &[], None).into()
+                ErSnapshot::capture(self, &[], None)
             }
         }
     };
@@ -98,7 +89,7 @@ macro_rules! boxed_report_error {
             }
 
             fn er_snapshot(&self) -> ErSnapshot {
-                ErEntries::new(self.as_error(), &[], None).into()
+                ErSnapshot::capture(self.as_error(), &[], None)
             }
         }
     };

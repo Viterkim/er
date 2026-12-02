@@ -3,6 +3,7 @@ use crate::ErShared;
 use alloc::rc::Rc as Shared;
 #[cfg(not(er_unsync))]
 use alloc::sync::Arc as Shared;
+use alloc::{string::String, vec::Vec};
 use core::{
     borrow::Borrow,
     cmp::Ordering,
@@ -10,6 +11,8 @@ use core::{
     hash::{Hash, Hasher},
     ops::Deref,
 };
+#[cfg(feature = "std")]
+use std::path::{Path, PathBuf};
 
 impl<T> ErShared<T> {
     /// Share the value without copying it.
@@ -35,17 +38,98 @@ impl<T: Clone> From<&T> for ErShared<T> {
         Self::new(value.clone())
     }
 }
-// A `PathBuf` or `String` field takes the borrowed form too, and wrapping it in ErShared shouldn't take that away.
-// An `AsRef<Path>` version would collide with `From<&T>` on a `&PathBuf`, `.er(path.as_ref())` covers it.
-impl From<&str> for ErShared<alloc::string::String> {
+// `AsRef<Path>` would collide with `From<&T>` on `&PathBuf`.
+impl From<&str> for ErShared<String> {
     fn from(value: &str) -> Self {
         Self::new(value.into())
     }
 }
+impl<T: Clone> From<&[T]> for ErShared<Vec<T>> {
+    fn from(value: &[T]) -> Self {
+        Self::new(value.into())
+    }
+}
 #[cfg(feature = "std")]
-impl From<&std::path::Path> for ErShared<std::path::PathBuf> {
-    fn from(value: &std::path::Path) -> Self {
+impl From<&Path> for ErShared<PathBuf> {
+    fn from(value: &Path) -> Self {
         Self::new(value.to_path_buf())
+    }
+}
+#[cfg(feature = "std")]
+impl From<&str> for ErShared<PathBuf> {
+    fn from(value: &str) -> Self {
+        Self::new(value.into())
+    }
+}
+impl From<&str> for ErShared<str> {
+    fn from(value: &str) -> Self {
+        Self {
+            value: Shared::from(value),
+        }
+    }
+}
+impl From<&String> for ErShared<str> {
+    fn from(value: &String) -> Self {
+        Self::from(value.as_str())
+    }
+}
+impl From<String> for ErShared<str> {
+    fn from(value: String) -> Self {
+        Self {
+            value: Shared::from(value),
+        }
+    }
+}
+impl<T: Clone> From<&[T]> for ErShared<[T]> {
+    fn from(value: &[T]) -> Self {
+        Self {
+            value: Shared::from(value),
+        }
+    }
+}
+impl<T: Clone> From<&Vec<T>> for ErShared<[T]> {
+    fn from(value: &Vec<T>) -> Self {
+        Self::from(value.as_slice())
+    }
+}
+impl<T: Clone, const N: usize> From<&[T; N]> for ErShared<[T]> {
+    fn from(value: &[T; N]) -> Self {
+        Self::from(value.as_slice())
+    }
+}
+impl<T> From<Vec<T>> for ErShared<[T]> {
+    fn from(value: Vec<T>) -> Self {
+        Self {
+            value: Shared::from(value),
+        }
+    }
+}
+#[cfg(feature = "std")]
+impl From<&Path> for ErShared<Path> {
+    fn from(value: &Path) -> Self {
+        Self {
+            value: Shared::from(value),
+        }
+    }
+}
+#[cfg(feature = "std")]
+impl From<&PathBuf> for ErShared<Path> {
+    fn from(value: &PathBuf) -> Self {
+        Self::from(value.as_path())
+    }
+}
+#[cfg(feature = "std")]
+impl From<PathBuf> for ErShared<Path> {
+    fn from(value: PathBuf) -> Self {
+        Self {
+            value: Shared::from(value),
+        }
+    }
+}
+#[cfg(feature = "std")]
+impl From<&str> for ErShared<Path> {
+    fn from(value: &str) -> Self {
+        Self::from(Path::new(value))
     }
 }
 impl<T: ?Sized> From<Shared<T>> for ErShared<T> {
@@ -87,7 +171,6 @@ impl<T: ?Sized> Borrow<T> for ErShared<T> {
         self
     }
 }
-// Compare and hash the value like Arc does, so a type holding one can derive these.
 impl<T: PartialEq + ?Sized> PartialEq for ErShared<T> {
     fn eq(&self, other: &Self) -> bool {
         **self == **other
@@ -112,6 +195,26 @@ impl<T: Hash + ?Sized> Hash for ErShared<T> {
 impl<T: Default> Default for ErShared<T> {
     fn default() -> Self {
         Self::new(T::default())
+    }
+}
+impl Default for ErShared<str> {
+    fn default() -> Self {
+        Self {
+            value: Shared::default(),
+        }
+    }
+}
+impl<T> Default for ErShared<[T]> {
+    fn default() -> Self {
+        Self {
+            value: Shared::default(),
+        }
+    }
+}
+#[cfg(feature = "std")]
+impl Default for ErShared<Path> {
+    fn default() -> Self {
+        Self::from(Path::new(""))
     }
 }
 impl<T: fmt::Debug + ?Sized> fmt::Debug for ErShared<T> {

@@ -12,7 +12,11 @@ pub fn saved_tree() {
     let tree = ErTree::new(root, [sub]);
     let snapshot = tree.er_snapshot();
 
-    for (live, saved) in tree.er_entries().zip(snapshot.er_entries()) {
+    for (live, saved) in tree
+        .er_walk_tree()
+        .filter_map(|item| item.as_error())
+        .zip(snapshot.rows.iter().filter_map(ErSnapshotRow::as_error))
+    {
         assert_eq!(
             (&*saved.message, saved.kind, saved.index, saved.parent),
             (&*live.error.to_string(), live.kind, live.index, live.parent),
@@ -36,13 +40,20 @@ pub fn broken_formatter() {
     let tree = ErTree::new(root, [sub]);
     let snapshot = tree.er_snapshot();
     let messages: Vec<_> = snapshot
-        .er_entries()
+        .rows
+        .iter()
+        .filter_map(ErSnapshotRow::as_error)
         .map(|entry| entry.message.as_str())
         .collect();
 
     assert_eq!(
         messages,
-        ["ER_FMT_FAILED", "native source", "ER_FMT_FAILED", "sub"]
+        [
+            "partial messageER_FMT_FAILED",
+            "native source",
+            "partial messageER_FMT_FAILED",
+            "sub"
+        ]
     );
 
     // A broken message only loses itself, everything below it still prints.

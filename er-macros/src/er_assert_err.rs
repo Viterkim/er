@@ -1,5 +1,5 @@
 use crate::names::{binding, identifiers, shield_bindings};
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 use syn::{Path, Token, parse::ParseStream, parse::Parser};
 
@@ -10,7 +10,7 @@ pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
     let parse = |input: ParseStream<'_>| {
         let path: Path = input.parse()?;
         input.parse::<Token![,]>()?;
-        let result: proc_macro2::TokenTree = input.parse()?;
+        let result: TokenTree = input.parse()?;
         input.parse::<Token![,]>()?;
         let pattern: TokenStream = input.parse()?;
 

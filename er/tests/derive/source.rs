@@ -25,7 +25,7 @@ pub enum CallError<E> {
 
 #[derive(Er)]
 pub struct OptionalError {
-    #[er(source, skip)]
+    #[er(source, fmt_skip)]
     pub cause: ::core::option::r#Option<Box<dyn Error + Send + Sync>>,
 }
 
@@ -118,7 +118,7 @@ where
 {
     #[er(source)]
     pub cause: io::Error,
-    #[er(skip)]
+    #[er(fmt_skip)]
     pub tag: PhantomData<T>,
 }
 
@@ -301,6 +301,72 @@ pub fn generic_aliases() {
 
     let error = OptionalPointerError::<Arc<io::Error>>::new(Some(cause));
     assert!(error.source().is_some_and(|cause| cause.is::<io::Error>()));
+
+    #[derive(Er)]
+    struct BorrowedAlias<'a, E> {
+        #[er(source(deref))]
+        cause: &'a GenericArc<E>,
+    }
+    #[derive(Er)]
+    struct BoxedIo {
+        #[er(source(deref))]
+        cause: Box<io::Error>,
+    }
+    #[derive(Debug)]
+    struct Middle(fmt::Error);
+    impl fmt::Display for Middle {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("middle error context")
+        }
+    }
+    impl Error for Middle {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+    impl core::ops::Deref for Middle {
+        type Target = fmt::Error;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+    #[derive(Er)]
+    struct BoxedMiddle {
+        #[er(source(deref))]
+        cause: Box<Middle>,
+    }
+    #[derive(Er)]
+    struct BorrowedMiddle<'a> {
+        #[er(source)]
+        cause: &'a Middle,
+    }
+    #[derive(Er)]
+    struct DerefBorrowedMiddle<'a> {
+        #[er(source(deref))]
+        cause: &'a Middle,
+    }
+
+    let shared = Arc::new(io::Error::other("borrowed alias"));
+    let borrowed = BorrowedAlias::new(&shared);
+    assert!(borrowed.source().unwrap().is::<io::Error>());
+    assert!(!borrowed.source().unwrap().is::<Arc<io::Error>>());
+
+    let boxed_io = BoxedIo::new(Box::new(io::Error::other("boxed io")));
+    assert!(boxed_io.source().unwrap().is::<io::Error>());
+
+    let middle = Middle(fmt::Error);
+    let borrowed_middle = BorrowedMiddle::new(&middle);
+    assert!(borrowed_middle.source().unwrap().is::<Middle>());
+    let deref_borrowed_middle = DerefBorrowedMiddle::new(&middle);
+    assert!(deref_borrowed_middle.source().unwrap().is::<fmt::Error>());
+
+    let boxed_middle = BoxedMiddle::new(Box::new(middle));
+    assert!(boxed_middle.source().unwrap().is::<Middle>());
+    assert_eq!(
+        boxed_middle.source().unwrap().to_string(),
+        "middle error context"
+    );
 }
 
 #[test]
@@ -323,21 +389,21 @@ pub fn custom_trait() {
     impl<T> DriverFailure<T> for io::Error {}
 
     #[derive(Er)]
-    #[er(format = "driver failed")]
+    #[er(fmt = "driver failed")]
     struct Driver {
         #[er(source)]
         cause: Box<dyn DriverFailure + Send + Sync>,
     }
 
     #[derive(Er)]
-    #[er(format = "driver failed")]
+    #[er(fmt = "driver failed")]
     struct OptionalDriver {
         #[er(source)]
         cause: Option<Arc<dyn DriverFailure + Send + Sync>>,
     }
 
     #[derive(Er)]
-    #[er(format = "driver failed")]
+    #[er(fmt = "driver failed")]
     struct GenericDriver<T> {
         #[er(source)]
         cause: Box<dyn DriverFailure<T> + Send + Sync>,
@@ -355,4 +421,84 @@ pub fn custom_trait() {
         Arc::new(io::Error::other("shared driver sentinel"));
     let error = OptionalDriver::new(Some(cause));
     assert!(error.source().unwrap().is::<io::Error>());
+}
+
+#[test]
+fn deref_subtrait_alias() {
+    trait Driver: Error {}
+    impl Driver for fmt::Error {}
+    type Cause = Box<dyn Driver>;
+    type OptCause = Box<Option<fmt::Error>>;
+    type NestedCause = Box<Arc<io::Error>>;
+
+    #[derive(Er)]
+    struct Failed(#[er(source(deref))] Cause);
+
+    #[derive(Er)]
+    struct OptFailed(#[er(source(deref))] OptCause);
+
+    #[derive(Er)]
+    struct NestedFailed(#[er(source(deref))] NestedCause);
+
+    let error = Failed(Box::new(fmt::Error));
+    assert!(error.source().unwrap().is::<fmt::Error>());
+
+    let opt = OptFailed(Box::new(Some(fmt::Error)));
+    assert!(opt.source().unwrap().is::<fmt::Error>());
+    let none = OptFailed(Box::new(None));
+    assert!(none.source().is_none());
+
+    let nested = NestedFailed(Box::new(Arc::new(io::Error::other("disk"))));
+    assert!(nested.source().unwrap().is::<io::Error>());
+}
+
+#[test]
+fn reexported_shared_source() {
+    mod api {
+        pub use er::ErShared;
+    }
+
+    #[derive(Er)]
+    struct GenericShared<T>(#[er(source)] api::ErShared<T>);
+
+    let error = GenericShared(api::ErShared::new(fmt::Error));
+    assert!(error.source().unwrap().is::<fmt::Error>());
+}
+
+#[test]
+fn unrelated_shared() {
+    mod app {
+        #[derive(er::Er)]
+        pub struct ErShared<T>(pub T);
+    }
+
+    #[derive(Er)]
+    struct Failed(#[er(source)] app::ErShared<fmt::Error>);
+
+    let error = Failed(app::ErShared(fmt::Error));
+    assert!(error.source().unwrap().is::<app::ErShared<fmt::Error>>());
+}
+
+#[test]
+fn generic_option_alias() {
+    type Maybe<T> = Option<T>;
+
+    #[derive(Er)]
+    struct Failed<T>(#[er(source)] Maybe<T>);
+
+    let error = Failed(Some(fmt::Error));
+    assert!(error.source().unwrap().is::<fmt::Error>());
+}
+
+#[test]
+fn generic_source_wrapper() {
+    #[derive(Er)]
+    struct Cause<T>(PhantomData<T>);
+
+    #[derive(Er)]
+    struct Failed<T>(#[er(source)] Cause<T>);
+
+    struct Tag;
+    let error = Failed(Cause(PhantomData::<Tag>));
+    assert!(error.source().unwrap().is::<Cause<Tag>>());
 }

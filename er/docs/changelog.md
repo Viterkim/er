@@ -1,8 +1,32 @@
+# 0.10.0
+
+Added `.er_flat()` for nested `Result` / `Option` layers (like `tokio::spawn(..).await.er_flat().er(ctx)?`), `.er()` on `Poll` results for streams, and `ErPanic` for `join()` / `catch_unwind` payloads.
+
+Removed the `_wrap` helpers (`.er_wrap()`, `.er_with_wrap()`, etc.). On a `std_error` Wrap just call `.er_tree()` and use the normal methods.
+
+`std` is on by default now (turn off default features for `no_std`). With `std`, `.er()` and `.er_with()` also handle poisoned `Mutex` and `RwLock` locks.
+
+Renamed `format` to `fmt` and added `fmt_` to `display`, `display_alt`, `debug`, `skip` and `censor`. Using an `Option` directly in a template like `{host}` is now a compile error, use `{host:?}`.
+
+`ErMain` uses `Ok` first like `Result`, so `ErMain<AppErr>` becomes `ErMain<(), AppErr>` (and `ErMain<ExitCode>` works now). Also added `ErOk(value)` for ending closures and async blocks that return an `ErResult`.
+
+Sub errors and saved reports live in one `sub` list (`ErSub`) now and print in the order you add them, so `tree.nodes` and `tree.saved` are gone (and `snapshot.entries` / `snapshot.saved` are now `snapshot.rows`). Replaced the old walking helpers (`er_children`, `er_descendants`, `er_entries`, `er_saved`, `er_view`, etc.) with `er_sub()` and `er_walk_tree()`, and renamed `ErNode` to `ErBranch` (`IntoErBranch`).
+
+`.er_save(title, value)` takes text, a snapshot, a backtrace or a lazy closure, and `.er_save_with(title, |err| &err.body)` replaces the old closure with error shape (the `(path, code).er_save(..)` one is byebye).
+
+`src_location` is now an `Option` (kept on snapshots even with `src_locations` off). Cargo dependency paths and saved stack traces both print shorter by default now.
+
+`ErShared<str>`, `ErShared<[T]>` and `ErShared<Path>` convert from borrowed and owned values and implement `Default`.
+
+Constructors match your type's visibility (private fields restrict `new` and turn off public tuple `.er(..)`), `#[non_exhaustive]` skips constructors, and `#[er(no_constructors)]` is now `#[er(no_new)]` (works on single variants too).
+
+Various fixes and speedups: source loops cut off cleanly, `.er_test()?` keeps both lines on helpers, and faster runtime, reports and macro expansion.
+
 # 0.9.0
 
 Public boundaries now use `.er_split()` for `(MyErr, String)` (or `.er_split_with(...)`), replacing `.er_into()` and the `into_*` attributes. The good old `.er()` on `(MyErr, String)` keeps both.
 
-`.er_report()` is `.er_report_string()`.
+Renamed `.er_report_string()` to `.er_report()`.
 
 Removed `ErReport`, `ErTop` + their views, `.er_top()` and `.er_top_string()` (you can/could always `.top` on a tree and `.top()` on a snapshot).
 

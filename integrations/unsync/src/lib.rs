@@ -43,7 +43,7 @@ pub fn diagnostic(device: &Rc<RefCell<Device>>) -> ErResult<(), AppErr> {
     let result = result.er_with::<BoundaryErr, _>(|err| err.device.clone());
     let result = result.map_err(BoundaryErrWrap::from);
 
-    result.er_with_wrap(|err| err.device.clone())
+    result.er_tree().er_with(|err| err.device.clone())
 }
 
 #[cfg(test)]
@@ -77,7 +77,8 @@ pub mod tests {
             [DeviceErr::new(&device, 86)],
         ));
         let tree: ErTree<AppErr> = Err::<(), _>(wrapped)
-            .er_with_wrap(|err| AppErr {
+            .er_tree()
+            .er_with(|err| AppErr {
                 device: err.device.clone(),
             })
             .unwrap_err();
@@ -94,10 +95,10 @@ pub mod tests {
         let tree: ErTree<AppErr> = tree
             .er_with_tree::<AppErr, _>(|tree| tree.er_find::<DeviceErr>().unwrap().device.clone());
         let tree: ErTree<AppErr> = tree.er_with(|err| err.device.clone());
-        let node = tree.into_er_part();
-        assert!(node.er_error().is::<AppErr>());
+        let branch = tree.into_er_branch();
+        assert!(branch.er_error().is::<AppErr>());
 
-        let mut tree = ErTree::new(AppErr::new(&device), [node]);
+        let mut tree = ErTree::new(AppErr::new(&device), [branch]);
         let boxed: ErBoxError = Box::new(DeviceErr::new(&device, 86));
         tree = er_add!(tree, [boxed, save(&device)]);
         assert_eq!(tree.er_find_all::<DeviceErr>().count(), 4);
@@ -135,7 +136,7 @@ pub mod tests {
 
         fn check<Input, E>(make: impl Fn() -> E, device: &Rc<RefCell<Device>>)
         where
-            E: IntoErPart<Input, Error = E>
+            E: IntoErBranch<Input, Error = E>
                 + ErErrorContextExt<er::er_internal::ErFields, Input>
                 + ErErrorExt<Input>
                 + fmt::Display,
@@ -145,7 +146,7 @@ pub mod tests {
 
             let _: ErTree<AppErr> = make().er(|_| device);
             let _: ErTree<AppErr> = make().er_with(|_| device);
-            let _ = make().into_er_part();
+            let _ = make().into_er_branch();
             let _: ErResult<(), AppErr> = er_all!(|_| device, [make(), Err::<(), _>(make())]);
             let _: ErResult<Vec<_>, AppErr> =
                 [Ok(7), Err(make())].into_iter().er_collect_all(|_| device);

@@ -4,7 +4,7 @@ use std::{fmt, marker::PhantomData, path::PathBuf};
 #[derive(ErFormat)]
 pub struct Connection {
     pub host: String,
-    #[er(censor)]
+    #[er(fmt_censor)]
     pub password: String,
 }
 
@@ -25,7 +25,7 @@ pub fn nested_data() {
 }
 
 #[derive(Er)]
-#[er(format = "couldn't read {path:?}: {attempts} attempts")]
+#[er(fmt = "couldn't read {path:?}: {attempts} attempts")]
 pub struct ReadErr {
     pub path: PathBuf,
     pub attempts: u8,
@@ -44,7 +44,7 @@ pub fn field_access() {
     struct Revision(u64);
 
     #[derive(Er)]
-    #[er(format = "history from {oldest.0} to {latest.0:04x}")]
+    #[er(fmt = "history from {oldest.0} to {latest.0:04x}")]
     struct History {
         oldest: Revision,
         latest: Revision,
@@ -59,12 +59,12 @@ pub fn field_access() {
 
     #[derive(Er)]
     enum Nested<T> {
-        #[er(format = "{details.text}: {values.0.0}")]
+        #[er(fmt = "{details.text}: {values.0.0}")]
         Named {
             details: Details,
             values: ((T,), NotPrintable),
         },
-        #[er(format = "{0.text}: {1.0}")]
+        #[er(fmt = "{0.text}: {1.0}")]
         Tuple(Details, (T, NotPrintable)),
     }
 
@@ -86,9 +86,9 @@ pub fn field_access() {
     assert_eq!(format!("{err:?}"), "latest: 85");
 
     #[derive(ErFormat)]
-    #[er(format = "hidden", display_alt = "{secret.0.text}")]
+    #[er(fmt = "hidden", fmt_display_alt = "{secret.0.text}")]
     struct Secret {
-        #[er(censor)]
+        #[er(fmt_censor)]
         secret: (Details,),
     }
 
@@ -102,10 +102,10 @@ pub fn field_access() {
 #[test]
 pub fn overrides() {
     #[derive(Er)]
-    #[er(display = "failed {label}")]
+    #[er(fmt_display = "failed {label}")]
     struct DisplayErr<T> {
         label: String,
-        #[er(skip)]
+        #[er(fmt_skip)]
         data: T,
     }
 
@@ -114,10 +114,10 @@ pub fn overrides() {
     let NotPrintable = err.data;
 
     #[derive(ErFormat)]
-    #[er(debug = "debug {label}")]
+    #[er(fmt_debug = "debug {label}")]
     struct DebugData<T> {
         label: String,
-        #[er(skip)]
+        #[er(fmt_skip)]
         data: T,
     }
 
@@ -127,9 +127,9 @@ pub fn overrides() {
 
     #[derive(Er)]
     #[er(
-        display = "display {label}",
-        format = "shared {data:?}",
-        debug = "debug {label}"
+        fmt_display = "display {label}",
+        fmt = "shared {data:?}",
+        fmt_debug = "debug {label}"
     )]
     pub struct OverrideErr<T> {
         pub label: String,
@@ -143,11 +143,11 @@ pub fn overrides() {
     let NotPrintable = err.data;
 
     #[derive(Er)]
-    #[er(display = "status failed")]
+    #[er(fmt_display = "status failed")]
     enum StatusErr {
-        #[er(display = "missing", debug = "debug missing")]
+        #[er(fmt_display = "missing", fmt_debug = "debug missing")]
         Missing,
-        #[er(format = "shared {0}", debug = "debug {0}")]
+        #[er(fmt = "shared {0}", fmt_debug = "debug {0}")]
         Failed(String),
         Other(u8),
     }
@@ -165,7 +165,7 @@ pub fn overrides() {
 #[test]
 pub fn alternate_output() {
     #[derive(Er)]
-    #[er(format = "lifecycle failed", display_alt = "{diagnostics}")]
+    #[er(fmt = "lifecycle failed", fmt_display_alt = "{diagnostics}")]
     struct Saved<T> {
         diagnostics: String,
         data: T,
@@ -187,7 +187,7 @@ pub fn alternate_output() {
     }
 
     #[derive(Er)]
-    #[er(format = "failed", display_alt = "{data}")]
+    #[er(fmt = "failed", fmt_display_alt = "{data}")]
     struct Generic<T> {
         data: T,
     }
@@ -198,11 +198,11 @@ pub fn alternate_output() {
     let _: &dyn std::error::Error = &err;
 
     #[derive(ErFormat)]
-    #[er(display_alt = Self::details)]
+    #[er(fmt_display_alt = Self::details)]
     enum Phase {
-        #[er(format = "start")]
+        #[er(fmt = "start")]
         Start,
-        #[er(display_alt = "stop details")]
+        #[er(fmt_display_alt = "stop details")]
         Stop,
     }
     impl Phase {
@@ -217,7 +217,11 @@ pub fn alternate_output() {
 
     #[derive(Er)]
     enum Mixed {
-        #[er(display = "failed", display_alt = "details {0}", debug = "hidden")]
+        #[er(
+            fmt_display = "failed",
+            fmt_display_alt = "details {0}",
+            fmt_debug = "hidden"
+        )]
         Failed(String),
         Ordinary(u8),
     }
@@ -235,7 +239,7 @@ pub fn alternate_output() {
 #[test]
 pub fn formatter_functions() {
     #[derive(Er)]
-    #[er(display = Self::display, debug = Self::debug)]
+    #[er(fmt_display = Self::display, fmt_debug = Self::debug)]
     pub struct LifecycleErr<T> {
         pub diagnostics: String,
         pub data: T,
@@ -266,13 +270,13 @@ pub fn formatter_functions() {
     }
 
     #[derive(ErFormat)]
-    #[er(format = shared)]
+    #[er(fmt = shared)]
     struct NumberErr(u8);
 
     assert_eq!(NumberErr::new(85).to_string(), "number 85");
 
     #[derive(Er)]
-    #[er(display = Self::display)]
+    #[er(fmt_display = Self::display)]
     enum PhaseErr {
         Start,
         Stop,
@@ -291,7 +295,7 @@ pub fn formatter_functions() {
     assert_eq!(PhaseErr::stop().to_string(), "couldn't stop");
 
     #[derive(ErFormat)]
-    #[er(display = <Self as fmt::Debug>::fmt)]
+    #[er(fmt_display = <Self as fmt::Debug>::fmt)]
     struct Qualified(u8);
 
     assert_eq!(Qualified::new(85).to_string(), "Qualified(85)");
@@ -299,17 +303,17 @@ pub fn formatter_functions() {
 
 #[derive(Er)]
 pub enum AccountErr<T> {
-    #[er(format = "account {account} wasn't found")]
+    #[er(fmt = "account {account} wasn't found")]
     Missing {
         account: u64,
         metadata: T,
     },
-    #[er(format = "account service unavailable")]
+    #[er(fmt = "account service unavailable")]
     Unavailable,
-    #[er(format = "{1:?} / {0}")]
+    #[er(fmt = "{1:?} / {0}")]
     Status(u8, String),
-    #[er(format = "{2}: {0}")]
-    Later(u8, #[er(skip)] T, String),
+    #[er(fmt = "{2}: {0}")]
+    Later(u8, #[er(fmt_skip)] T, String),
     InvalidName {
         name: String,
     },
@@ -345,7 +349,7 @@ impl fmt::Display for OnlyDisplay {
 }
 
 #[derive(Er)]
-#[er(format = "{value} / {marker:?}")]
+#[er(fmt = "{value} / {marker:?}")]
 pub struct GenericErr<T, U> {
     pub value: T,
     pub marker: PhantomData<U>,
@@ -357,7 +361,7 @@ pub fn field_bounds() {
     assert!(error.to_string().starts_with("7 / PhantomData<"));
 
     #[derive(Er)]
-    #[er(format = "{value} / {value:?} / {value:x} / {value:b}")]
+    #[er(fmt = "{value} / {value:?} / {value:x} / {value:b}")]
     pub struct NumberErr<T> {
         pub value: T,
     }
@@ -365,7 +369,7 @@ pub fn field_bounds() {
     assert_eq!(NumberErr::new(10u8).to_string(), "10 / 10 / a / 1010");
 
     #[derive(Er)]
-    #[er(format = "{value} [{below:?}]")]
+    #[er(fmt = "{value} [{below:?}]")]
     pub struct RecursiveErr<T> {
         pub value: T,
         pub below: Vec<Self>,
@@ -388,22 +392,22 @@ impl fmt::Debug for Secret {
 
 #[derive(Er)]
 pub enum Choice<T> {
-    #[er(format = "{1}: {0:?}")]
-    Tuple(#[er(censor)] T, u8, #[er(skip)] T),
-    #[er(format = "hidden")]
+    #[er(fmt = "{1}: {0:?}")]
+    Tuple(#[er(fmt_censor)] T, u8, #[er(fmt_skip)] T),
+    #[er(fmt = "hidden")]
     Omitted {
-        #[er(censor)]
+        #[er(fmt_censor)]
         secret: T,
     },
 }
 
 #[derive(Er)]
-#[er(format = "{label}: {secret} / {secret:?} / {secret:04x} / {secret:.2} / {secret:🦀>14}")]
+#[er(fmt = "{label}: {secret} / {secret:?} / {secret:04x} / {secret:.2} / {secret:🦀>14}")]
 pub struct SecretErr<T> {
     pub label: String,
-    #[er(censor)]
+    #[er(fmt_censor)]
     pub secret: T,
-    #[er(skip)]
+    #[er(fmt_skip)]
     pub hidden: T,
 }
 #[test]
@@ -424,7 +428,7 @@ pub fn censor_and_skip() {
 }
 
 #[derive(Er)]
-#[er(format = "{{{value:🦀>width$.precision$}}} {value:+08.2e} {width:#x?}")]
+#[er(fmt = "{{{value:🦀>width$.precision$}}} {value:+08.2e} {width:#x?}")]
 pub struct PrecisionErr {
     pub value: f64,
     pub width: usize,
@@ -443,7 +447,7 @@ pub fn rust_format_syntax() {
     );
 
     #[derive(Er)]
-    #[er(format = "{02} {:.*} / {1:.00$} / {1:>2$} / {{done}}")]
+    #[er(fmt = "{02} {:.*} / {1:.00$} / {1:>2$} / {{done}}")]
     pub struct TupleErr(pub usize, pub f64, pub usize);
 
     assert_eq!(
@@ -452,13 +456,13 @@ pub fn rust_format_syntax() {
     );
 
     #[derive(Er)]
-    #[er(format = "{:}>4}|{0:{<4}")]
+    #[er(fmt = "{:}>4}|{0:{<4}")]
     pub struct BraceFill(pub u8);
 
     assert_eq!(BraceFill::new(7).to_string(), format!("{:}>4}|{0:{<4}", 7));
 
     #[derive(Er)]
-    #[er(format = "a {{literal}}\nnext line")]
+    #[er(fmt = "a {{literal}}\nnext line")]
     pub struct UnitErr;
 
     assert_eq!(UnitErr.to_string(), "a {literal}\nnext line");
@@ -468,7 +472,7 @@ pub fn rust_format_syntax() {
 #[allow(non_upper_case_globals)]
 pub fn names_and_wrap() {
     #[derive(Er)]
-    #[er(format = "{type} {__er_f} {__er_d:?} {café}", wrap)]
+    #[er(fmt = "{type} {__er_f} {__er_d:?} {café}", wrap)]
     pub struct NamesErr<const __er_f: usize, const __er_d: usize, r#T> {
         pub r#type: r#T,
         pub __er_f: String,
@@ -482,7 +486,7 @@ pub fn names_and_wrap() {
 }
 
 #[derive(Er)]
-#[er(format = "{0:p}")]
+#[er(fmt = "{0:p}")]
 pub struct PointerErr<T>(pub *const T);
 #[test]
 pub fn pointer_value() {
@@ -499,7 +503,7 @@ pub fn projected_and_borrowed_fields() {
     }
 
     #[derive(Er)]
-    #[er(format = "{value}")]
+    #[er(fmt = "{value}")]
     pub struct Projected<T> {
         pub marker: PhantomData<T>,
         pub value: <Self as HasValue>::Value,
@@ -522,7 +526,7 @@ pub fn projected_and_borrowed_fields() {
     }
     impl<T, Owner> Callback<T, Owner> for CallbackValue {}
     #[derive(Er)]
-    #[er(format = "{callback:?}")]
+    #[er(fmt = "{callback:?}")]
     pub struct CallbackErr<T: 'static> {
         pub callback: Box<dyn for<'a> Callback<&'a T, Self>>,
     }
@@ -534,7 +538,7 @@ pub fn projected_and_borrowed_fields() {
     assert_eq!(error.to_string(), "callback");
 
     #[derive(Er)]
-    #[er(format = "{text}", wrap(output = top))]
+    #[er(fmt = "{text}", wrap(output = top))]
     pub struct BorrowedErr<'a> {
         pub text: &'a str,
     }
@@ -542,10 +546,9 @@ pub fn projected_and_borrowed_fields() {
     let text = String::from("borrowed");
     let tree = ErTree {
         top: BorrowedErr::new(&text),
-        nodes: Vec::new(),
-        saved: ErSavedList::default(),
-        #[cfg(feature = "src_locations")]
-        src_location: std::panic::Location::caller(),
+        sub: Vec::new(),
+
+        src_location: None,
     };
     let wrapped: BorrowedErrWrap<'_> = tree.into();
 
@@ -562,13 +565,13 @@ pub fn numeric_traits() {
     }
 
     #[derive(Er)]
-    #[er(format = "{0:#04x}")]
+    #[er(fmt = "{0:#04x}")]
     pub struct HexErr<T>(pub T);
 
     assert_eq!(HexErr::new(OnlyHex(7)).to_string(), "0x07");
 
     #[derive(Er)]
-    #[er(format = "{0:b}/{0:o}/{0:x}/{0:X}/{0:?}/{0:x?}/{0:X?}/{0:e}/{0:E}")]
+    #[er(fmt = "{0:b}/{0:o}/{0:x}/{0:X}/{0:?}/{0:x?}/{0:X?}/{0:e}/{0:E}")]
     pub struct NumberErr<T>(pub T);
 
     assert_eq!(
@@ -581,18 +584,36 @@ pub fn numeric_traits() {
 }
 
 #[test]
-pub fn option_field() {
-    #[derive(Er)]
-    #[er(format = "start failed", display_alt = "{diagnostics}")]
-    struct Start {
-        diagnostics: Option<String>,
+fn display_bound() {
+    #[derive(ErFormat)]
+    #[er(fmt_display = "{data}")]
+    struct Failed<T> {
+        data: T,
     }
 
-    let report = Start {
-        diagnostics: Some("report".to_owned()),
-    };
-    assert_eq!(format!("{report:#}"), "report");
+    assert_eq!(Failed::new(OnlyDisplay(7)).to_string(), "7");
 
-    let plain = Start { diagnostics: None };
-    assert_eq!(format!("{plain:#}"), "start failed");
+    fn describe<T: fmt::Debug>(error: &FnFailed<T>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "failed: {:?}", error.data)
+    }
+
+    #[derive(Er)]
+    #[er(fmt_display = describe)]
+    struct FnFailed<T> {
+        data: T,
+    }
+
+    assert_eq!(FnFailed::new(7u8).to_string(), "failed: 7");
+}
+
+#[test]
+fn unsized_template() {
+    #[derive(ErFormat)]
+    #[er(no_new, fmt = "{value}")]
+    struct Packet<T: ?Sized> {
+        value: T,
+    }
+
+    let packet: &Packet<dyn fmt::Display> = &Packet { value: 7u8 };
+    assert_eq!(packet.to_string(), "7");
 }

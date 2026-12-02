@@ -37,8 +37,10 @@ pub fn owned_context() {
     let outer = inner.er(OuterErr::new);
 
     let below: Vec<_> = outer
-        .er_descendants()
-        .map(|node| node.error.to_string())
+        .er_walk_tree()
+        .filter_map(|item| item.as_error())
+        .filter(|entry| entry.kind == ErEntryKind::Branch)
+        .map(|entry| entry.error.to_string())
         .collect();
     assert_eq!(
         below,
@@ -109,7 +111,7 @@ pub fn drop_once() {
         Tracked {
             drops: Arc::clone(&drops),
         },
-        [first.into_er_part(), second.into_er_part()],
+        [first.into_er_branch(), second.into_er_branch()],
     );
 
     let wrapped = StageErrWrap::from(ErTree::new(StageErr, [error]));

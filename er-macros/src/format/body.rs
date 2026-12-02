@@ -1,130 +1,198 @@
-use crate::fields::with_fields;
+use crate::fields::{FieldValue, with_fields};
 use crate::input::{
-    Case, Input,
+    Case, Constructors, Input,
     attrs::FieldMode,
-    format::{Format, FormatBody, Output},
+    format::{ArgumentUse, Format, FormatBody, FormatTrait, Output},
 };
-use crate::names::{binding, plain};
+use crate::names::plain;
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
-use std::mem::discriminant;
 use syn::{Data, Fields, Ident, Index, LitStr, Member, spanned::Spanned as _};
 
-pub fn display(input: &Input<'_>, formatter: &Ident) -> TokenStream {
-    let debug = quote!(::core::fmt::Debug::fmt(self, #formatter));
+pub fn display(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> TokenStream {
+    let type_name = plain(&input.item.ident);
     let mut arms = Vec::new();
-    let mut fallback = false;
-
     for case in &input.cases {
-        let formats = &case.formats;
-        let separate = formats.display.is_some() || formats.debug.is_some();
-        let alternate = formats
-            .display_alt
-            .as_ref()
-            .map(|_| case_body(input, case, Output::DisplayAlt, formatter));
+        let normal = case_body(
+            input,
+            &type_name,
+            case,
+            Output::Display,
+            formatter,
+            field_locals,
+        );
+        let body = if case.formats.display_alt.is_some() {
+            let alternate = case_body(
+                input,
+                &type_name,
+                case,
+                Output::DisplayAlt,
+                formatter,
+                field_locals,
+            );
+            quote!(if #formatter.alternate() { #alternate } else { #normal })
+        } else {
+            normal
+        };
 
         if case.variant.is_none() {
-            let normal = if separate {
-                case_body(input, case, Output::Display, formatter)
-            } else {
-                debug
-            };
-            return match alternate {
-                Some(body) => quote!(if #formatter.alternate() { #body } else { #normal }),
-                None => normal,
-            };
+            return body;
         }
-
-        if separate || alternate.is_some() {
-            let pattern = variant_pattern(input, case);
-            if let Some(body) = alternate {
-                arms.push(quote!(#pattern if #formatter.alternate() => { #body }));
-            }
-            if separate {
-                let body = case_body(input, case, Output::Display, formatter);
-                arms.push(quote!(#pattern => { #body }));
-            }
-        }
-        fallback |= !separate;
+        let pattern = variant_pattern(case, field_locals);
+        arms.push(quote!(#pattern => { #body }));
     }
 
-    if arms.is_empty() {
-        return debug;
-    }
-    if fallback {
-        arms.push(quote!(_ => #debug));
-    }
     quote!(match self { #(#arms),* })
 }
 
-pub fn debug(input: &Input<'_>, formatter: &Ident) -> TokenStream {
+enum DebugArm {
+    Label(LitStr),
+    NamedField,
+    TupleField,
+    Other,
+}
+
+fn classify_debug_arm(input: &Input<'_>, type_name: &str, case: &Case<'_>) -> DebugArm {
+    match case.formats.debug.as_ref().or(case.formats.shared.as_ref()) {
+        None => {
+            let mut printed = case
+                .fields
+                .iter()
+                .filter(|field| field.printed_by_default());
+            match (printed.next(), printed.next()) {
+                (None, _) => DebugArm::Label(case_label(input, type_name, case)),
+                (Some(_), None) => match case.shape {
+                    Fields::Named(_) => DebugArm::NamedField,
+                    Fields::Unnamed(_) => DebugArm::TupleField,
+                    Fields::Unit => DebugArm::Label(case_label(input, type_name, case)),
+                },
+                (Some(_), Some(_)) => DebugArm::Other,
+            }
+        }
+        Some(FormatBody::Template(format)) if format.arguments.is_empty() => {
+            DebugArm::Label(literal_text(format))
+        }
+        _ => DebugArm::Other,
+    }
+}
+
+pub fn debug(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> TokenStream {
+    let type_name = plain(&input.item.ident);
     if let Data::Struct(_) = &input.item.data {
-        return case_body(input, &input.cases[0], Output::Debug, formatter);
+        return case_body(
+            input,
+            &type_name,
+            &input.cases[0],
+            Output::Debug,
+            formatter,
+            field_locals,
+        );
     }
 
     if input.cases.is_empty() {
         return quote!(match *self {});
     }
 
-    let labels: Option<Vec<_>> = input
+    let mut label_count = 0usize;
+    let mut named_count = 0usize;
+    let mut tuple_count = 0usize;
+    let kinds: Vec<_> = input
         .cases
         .iter()
-        .map(
-            |case| match case.formats.debug.as_ref().or(case.formats.shared.as_ref()) {
-                None if !case.fields.iter().any(|field| field.printed_by_default()) => {
-                    Some(case_label(input, case))
-                }
-                Some(FormatBody::Template(format)) if format.arguments.is_empty() => {
-                    Some(literal_text(format))
-                }
-                _ => None,
-            },
-        )
+        .map(|case| {
+            let kind = classify_debug_arm(input, &type_name, case);
+            match &kind {
+                DebugArm::Label(_) => label_count += 1,
+                DebugArm::NamedField => named_count += 1,
+                DebugArm::TupleField => tuple_count += 1,
+                DebugArm::Other => {}
+            }
+            kind
+        })
         .collect();
-    if let Some(labels) = labels {
-        let variants = input.cases.iter().map(|case| case.variant);
-        let rest = quote!({ .. });
-        let fields = input
-            .cases
-            .iter()
-            .map(|case| (!matches!(case.shape, Fields::Unit)).then_some(&rest));
-        return quote!(#formatter.write_str(match self { #(Self::#variants #fields => #labels),* }));
+
+    let er_path = &input.options.er_path;
+    let rest = quote!({ .. });
+    if label_count == input.cases.len()
+        || (label_count >= 2 && label_count >= named_count && label_count >= tuple_count)
+    {
+        let arms = input.cases.iter().zip(&kinds).map(|(case, kind)| {
+            if let DebugArm::Label(label) = kind {
+                let variant = case.variant;
+                let fields = (!matches!(case.shape, Fields::Unit)).then_some(&rest);
+                quote!(Self::#variant #fields => #label)
+            } else {
+                let pattern = variant_pattern(case, field_locals);
+                let body = case_body(
+                    input,
+                    &type_name,
+                    case,
+                    Output::Debug,
+                    formatter,
+                    field_locals,
+                );
+                quote!(#pattern => return { #body })
+            }
+        });
+        return quote!(#formatter.write_str(match self { #(#arms),* }));
     }
 
-    let shape = input.cases[0].shape;
-    let helper = match shape {
-        Fields::Named(_) => Some(quote!(debug_field)),
-        Fields::Unnamed(_) => Some(quote!(debug_tuple_field)),
-        Fields::Unit => None,
-    };
-    if let Some(helper) = helper
-        && input.cases.iter().all(|case| {
-            discriminant(case.shape) == discriminant(shape)
-                && case.formats.debug.is_none()
-                && case.formats.shared.is_none()
-                && case
-                    .fields
-                    .iter()
-                    .filter(|field| field.printed_by_default())
-                    .count()
-                    == 1
-        })
-    {
-        let er_path = &input.options.er_path;
-        let arms = input.cases.iter().map(|case| {
-            let pattern = variant_pattern(input, case);
-            let label = case_label(input, case);
-            let fields = default_fields(input, case);
-            let field = &fields[0];
-            quote!(#pattern => (#label, #field))
+    if named_count >= 2 && named_count >= tuple_count {
+        let arms = input.cases.iter().zip(&kinds).map(|(case, kind)| {
+            let pattern = variant_pattern(case, field_locals);
+            if matches!(kind, DebugArm::NamedField) {
+                let label = case_label(input, &type_name, case);
+                let fields = default_fields(input, case, field_locals);
+                let field = &fields[0];
+                quote!(#pattern => (#label, #field))
+            } else {
+                let body = case_body(
+                    input,
+                    &type_name,
+                    case,
+                    Output::Debug,
+                    formatter,
+                    field_locals,
+                );
+                quote!(#pattern => return { #body })
+            }
         });
+        return quote!(#er_path::er_internal::impls::format::debug_field(#formatter, match self { #(#arms),* }));
+    }
 
-        return quote!(#er_path::er_internal::impls::format::#helper(#formatter, match self { #(#arms),* }));
+    if tuple_count >= 2 {
+        let arms = input.cases.iter().zip(&kinds).map(|(case, kind)| {
+            let pattern = variant_pattern(case, field_locals);
+            if matches!(kind, DebugArm::TupleField) {
+                let label = case_label(input, &type_name, case);
+                let fields = default_fields(input, case, field_locals);
+                let field = &fields[0];
+                quote!(#pattern => (#label, #field))
+            } else {
+                let body = case_body(
+                    input,
+                    &type_name,
+                    case,
+                    Output::Debug,
+                    formatter,
+                    field_locals,
+                );
+                quote!(#pattern => return { #body })
+            }
+        });
+        return quote!(#er_path::er_internal::impls::format::debug_tuple_field(#formatter, match self { #(#arms),* }));
     }
 
     let arms = input.cases.iter().map(|case| {
-        let pattern = variant_pattern(input, case);
-        let body = case_body(input, case, Output::Debug, formatter);
+        let pattern = variant_pattern(case, field_locals);
+        let body = case_body(
+            input,
+            &type_name,
+            case,
+            Output::Debug,
+            formatter,
+            field_locals,
+        );
         quote!(#pattern => { #body })
     });
 
@@ -133,36 +201,28 @@ pub fn debug(input: &Input<'_>, formatter: &Ident) -> TokenStream {
 
 pub fn case_body(
     input: &Input<'_>,
+    type_name: &str,
     case: &Case<'_>,
     output: Output,
     formatter: &Ident,
+    field_locals: &[Ident],
 ) -> TokenStream {
-    let tried = case.formats.tried(output);
-    let mut body = if tried.default {
-        default_body(input, case, formatter)
-    } else {
-        TokenStream::new()
-    };
-
-    for format in tried.formats.into_iter().rev() {
-        body = match format {
-            FormatBody::Template(format) => template_body(input, case, format, formatter, body),
-            FormatBody::Function(path) => quote!(#path(self, #formatter)),
-        };
+    match case.formats.pick(output) {
+        Some(FormatBody::Template(format)) => {
+            template_body(input, case, format, formatter, field_locals)
+        }
+        Some(FormatBody::Function(path)) => quote!(#path(self, #formatter)),
+        None => default_body(input, type_name, case, formatter, field_locals),
     }
-
-    body
 }
 
-fn variant_pattern(input: &Input<'_>, case: &Case<'_>) -> TokenStream {
-    let mut patterns = Vec::new();
+fn variant_pattern(case: &Case<'_>, field_locals: &[Ident]) -> TokenStream {
+    let mut patterns = Vec::with_capacity(case.fields.len());
     for (index, field) in case.fields.iter().enumerate() {
-        let used = !field.formats.is_empty() || field.used_in_format;
-        let pattern = if used && field.options.mode == FieldMode::Normal {
-            let local = binding(&input.names, &format!("__er_{index}"));
-            quote!(#local)
+        let pattern = if field.used_in_format && field.options.mode == FieldMode::Normal {
+            FieldValue::Binding(&field_locals[index])
         } else {
-            quote!(_)
+            FieldValue::Tokens(quote!(_))
         };
         patterns.push(pattern);
     }
@@ -176,7 +236,7 @@ pub fn template_body(
     case: &Case<'_>,
     format: &Format,
     formatter: &Ident,
-    otherwise: TokenStream,
+    field_locals: &[Ident],
 ) -> TokenStream {
     if format.arguments.is_empty() {
         let literal = literal_text(format);
@@ -184,50 +244,36 @@ pub fn template_body(
         return quote!(#formatter.write_str(#literal));
     }
 
-    let mut optional = Vec::new();
     let mut arguments = Vec::new();
-
-    for argument in &format.arguments {
+    for (argument, usage) in &format.arguments {
         let field = &case.fields[argument.field];
-        let value = if argument.optional {
-            if !optional.contains(&argument.field) {
-                optional.push(argument.field);
-            }
+        let value = field_value(input, case, argument.field, field_locals);
 
-            let inside = binding(&input.names, &format!("__er_some_{}", argument.field));
-            quote!(*#inside)
-        } else {
-            field_value(input, case, argument.field)
-        };
-
-        if argument.members.is_empty() || field.options.mode == FieldMode::Censor {
-            arguments.push(value);
+        let value = if argument.members.is_empty() || field.options.mode == FieldMode::Censor {
+            value
         } else {
             let members = &argument.members;
-            arguments.push(quote_spanned!(field.item.ty.span()=> (#value)#(.#members)*));
-        }
+            quote_spanned!(field.item.ty.span()=> (#value)#(.#members)*)
+        };
+
+        let unsized_tail = case.variant.is_none()
+            && argument.field + 1 == case.fields.len()
+            && matches!(
+                case.constructors,
+                Constructors::Disabled | Constructors::NonExhaustive
+            );
+        let borrow = unsized_tail || !argument.members.is_empty();
+
+        // An extra borrow lets format_args! take an unsized value, but changes the address printed by :p.
+        arguments.push(match usage {
+            ArgumentUse::Value(FormatTrait::Pointer) | ArgumentUse::Count => value,
+            ArgumentUse::Value(_) if borrow => quote_spanned!(field.item.ty.span()=> &(#value)),
+            ArgumentUse::Value(_) => value,
+        });
     }
 
     let literal = &format.literal;
-    let write = quote!(#formatter.write_fmt(::core::format_args!(#literal, #(#arguments),*)));
-
-    if optional.is_empty() {
-        return write;
-    }
-
-    let values = optional
-        .iter()
-        .map(|index| field_value(input, case, *index));
-    let insides = optional
-        .iter()
-        .map(|index| binding(&input.names, &format!("__er_some_{index}")));
-
-    quote! {
-        match (#(&#values,)*) {
-            (#(::core::option::Option::Some(#insides),)*) => #write,
-            _ => #otherwise,
-        }
-    }
+    quote!(#formatter.write_fmt(::core::format_args!(#literal, #(#arguments),*)))
 }
 
 fn literal_text(format: &Format) -> LitStr {
@@ -235,14 +281,14 @@ fn literal_text(format: &Format) -> LitStr {
     LitStr::new(&text, format.literal.span())
 }
 
-fn default_fields(input: &Input<'_>, case: &Case<'_>) -> Vec<TokenStream> {
+fn default_fields(input: &Input<'_>, case: &Case<'_>, field_locals: &[Ident]) -> Vec<TokenStream> {
     let mut fields = Vec::new();
     for (index, field) in case.fields.iter().enumerate() {
         if !field.printed_by_default() {
             continue;
         }
 
-        let value = field_value(input, case, index);
+        let value = field_value(input, case, index, field_locals);
 
         let reference = if case.variant.is_none() && index + 1 == case.fields.len() {
             quote_spanned!(field.item.ty.span()=> &&#value)
@@ -260,9 +306,15 @@ fn default_fields(input: &Input<'_>, case: &Case<'_>) -> Vec<TokenStream> {
     fields
 }
 
-pub fn default_body(input: &Input<'_>, case: &Case<'_>, formatter: &Ident) -> TokenStream {
-    let fields = default_fields(input, case);
-    let label = case_label(input, case);
+pub fn default_body(
+    input: &Input<'_>,
+    type_name: &str,
+    case: &Case<'_>,
+    formatter: &Ident,
+    field_locals: &[Ident],
+) -> TokenStream {
+    let fields = default_fields(input, case, field_locals);
+    let label = case_label(input, type_name, case);
     if fields.is_empty() {
         return quote!(#formatter.write_str(#label));
     }
@@ -283,18 +335,29 @@ pub fn default_body(input: &Input<'_>, case: &Case<'_>, formatter: &Ident) -> To
     }
 }
 
-fn case_label(input: &Input<'_>, case: &Case<'_>) -> LitStr {
-    let mut label = plain(&input.item.ident);
-    if let Some(variant) = case.variant {
-        label.push_str("::");
-        label.push_str(&plain(variant));
-    }
+fn case_label(input: &Input<'_>, type_name: &str, case: &Case<'_>) -> LitStr {
+    let label = match case.variant {
+        Some(variant) => {
+            let variant_name = plain(variant);
+            let mut full = String::with_capacity(type_name.len() + 2 + variant_name.len());
+            full.push_str(type_name);
+            full.push_str("::");
+            full.push_str(&variant_name);
+            full
+        }
+        None => type_name.to_owned(),
+    };
 
     let name = case.variant.unwrap_or(&input.item.ident);
     LitStr::new(&label, name.span())
 }
 
-pub fn field_value(input: &Input<'_>, case: &Case<'_>, index: usize) -> TokenStream {
+pub fn field_value(
+    input: &Input<'_>,
+    case: &Case<'_>,
+    index: usize,
+    field_locals: &[Ident],
+) -> TokenStream {
     let field = &case.fields[index];
     if field.options.mode == FieldMode::Censor {
         let er_path = &input.options.er_path;
@@ -302,7 +365,7 @@ pub fn field_value(input: &Input<'_>, case: &Case<'_>, index: usize) -> TokenStr
     }
 
     if case.variant.is_some() {
-        let local = binding(&input.names, &format!("__er_{index}"));
+        let local = &field_locals[index];
         quote_spanned!(field.item.ty.span()=> *#local)
     } else {
         let member = match &field.item.ident {

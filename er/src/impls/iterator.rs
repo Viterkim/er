@@ -1,6 +1,67 @@
-use crate::{ErContextExt, ErInput, ErIteratorExt, ErMake, ErResult, aggregate};
-use alloc::vec::Vec;
+use crate::internal::caller_location;
+use crate::{
+    ErBranch, ErContextExt, ErInput, ErIteratorExt, ErMake, ErResult, ErSub, ErTree, aggregate,
+};
 use core::error::Error;
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn collect_all_failed<I, T, E, A, Mode, Input>(
+    source: ErBranch,
+    remaining: I,
+    error: impl ErMake<A, Mode>,
+) -> ErTree<A>
+where
+    I: Iterator<Item = Result<T, E>>,
+    E: ErInput<Input>,
+    A: Error + 'static,
+{
+    let mut sub = alloc::vec![ErSub::Branch(source)];
+    aggregate::append(&mut sub, remaining);
+    ErTree {
+        top: error.er_make(),
+        src_location: caller_location(),
+        sub,
+    }
+}
+
+#[track_caller]
+fn collect_until_error<T, E: ErInput<Input>, Input, C: FromIterator<T>>(
+    remaining: &mut impl Iterator<Item = Result<T, E>>,
+) -> Result<C, ErBranch> {
+    let here = caller_location();
+    let convert = |error: E| {
+        let mut branch = error.into_er_input();
+        if branch.src_location.is_some_and(|loc| loc.file() == file!()) {
+            branch.src_location = here;
+        }
+        branch
+    };
+    let mut failure = None;
+    let values = remaining
+        .by_ref()
+        .map_while(|result| match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                // Convert before returning None so collectors like BTreeMap don't drop duplicates while a guard is locked.
+                failure = Some(convert(error));
+                None
+            }
+        })
+        .fuse()
+        .collect();
+
+    // A collection can finish early. We still need the first error from the rest.
+    let failure = failure.or_else(|| remaining.find_map(Result::err).map(convert));
+    match failure {
+        Some(branch) => {
+            drop(values);
+            Err(branch)
+        }
+        None => Ok(values),
+    }
+}
 
 impl<I, T, E, Mode, Input> ErIteratorExt<Mode, Input> for I
 where
@@ -16,60 +77,34 @@ where
         A: Error + 'static,
     {
         let mut remaining = self.fuse();
-        let mut failure = None;
-        let values = remaining
-            .by_ref()
-            .map_while(|result| match result {
-                Ok(value) => Some(value),
-                Err(error) => {
-                    failure = Some(error);
-                    None
-                }
-            })
-            .fuse()
-            .collect();
-
-        match failure.or_else(|| remaining.find_map(Result::err)) {
-            Some(failure) => {
-                drop(values);
-                Err(failure).er(error)
+        match collect_until_error(&mut remaining) {
+            Ok(values) => {
+                drop(remaining);
+                drop(error);
+                Ok(values)
             }
-            None => Ok(values),
+            Err(branch) => {
+                drop(remaining);
+                Err(branch).er(error)
+            }
         }
     }
 
     #[track_caller]
+    #[inline]
     fn er_collect_all<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
         C: FromIterator<T>,
         A: Error + 'static,
     {
-        // Growing from empty took twice as long for 64 successes. The room gets reserved at the first success, so a
-        // first item that fails reserves nothing, and capped, so a million items don't reserve a million up front.
-        let room = self.size_hint().0.min(1024);
-        let mut values = Some(Vec::new());
-        let failures = aggregate::gather(self.map(|result| match result {
-            Ok(value) => {
-                if let Some(values) = &mut values {
-                    if values.is_empty() {
-                        values.reserve_exact(room);
-                    }
-                    values.push(value);
-                }
-                Ok(())
-            }
-            Err(error) => {
-                values = None;
-                Err(error)
-            }
-        }));
-
-        match values {
-            Some(values) => {
+        let mut remaining = self.fuse();
+        match collect_until_error(&mut remaining) {
+            Ok(values) => {
+                drop(remaining);
                 drop(error);
-                Ok(values.into_iter().collect())
+                Ok(values)
             }
-            None => Err(failures.into_tree(error.er_make())),
+            Err(branch) => Err(collect_all_failed(branch, remaining, error)),
         }
     }
 }

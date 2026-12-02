@@ -17,15 +17,15 @@ impl fmt::Display for FormatProbe {
 
 #[derive(Er)]
 pub struct SecretErr(
-    #[er(censor)] pub FormatProbe,
-    #[r#er(censor)] pub FormatProbe,
-    #[r#er(skip)] pub FormatProbe,
+    #[er(fmt_censor)] pub FormatProbe,
+    #[r#er(fmt_censor)] pub FormatProbe,
+    #[r#er(fmt_skip)] pub FormatProbe,
 );
 #[derive(ErFormat)]
 pub struct Secret(
-    #[er(censor)] pub FormatProbe,
-    #[r#er(censor)] pub FormatProbe,
-    #[r#er(skip)] pub FormatProbe,
+    #[er(fmt_censor)] pub FormatProbe,
+    #[r#er(fmt_censor)] pub FormatProbe,
+    #[r#er(fmt_skip)] pub FormatProbe,
 );
 #[test]
 pub fn censor() {

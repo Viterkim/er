@@ -1,14 +1,24 @@
-use crate::{ErSaved, walk::ErEntryKind};
+use crate::ErSaved;
+use crate::walk::ErEntryKind;
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
 /// A copy of the tree's messages and locations that outlives the original errors.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[must_use]
 pub struct ErSnapshot {
-    /// Tree order, with parent indices linking each error to the one above it.
-    pub entries: Vec<ErSnapshotEntry>,
-    /// The tree's saved reports/traces
-    pub saved: Vec<ErSaved>,
+    pub rows: Vec<ErSnapshotRow>,
+}
+
+/// A report row. Parent indices refer to errors in traversal order and skip saved rows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ErSnapshotRow {
+    Error(ErSnapshotEntry),
+    Saved {
+        saved: ErSaved,
+        parent: Option<usize>,
+        depth: usize,
+        is_last: bool,
+    },
 }
 
 /// One saved error, not one printed line.
@@ -21,7 +31,6 @@ pub struct ErSnapshotEntry {
     pub depth: usize,
     pub is_last: bool,
     pub source_truncated: bool,
-    #[cfg(feature = "src_locations")]
     pub src_location: Option<ErSnapshotLocation>,
 }
 

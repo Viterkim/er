@@ -4,7 +4,7 @@ use std::{fmt, marker::PhantomData};
 pub struct NotPrintable;
 
 #[derive(ErFormat)]
-#[er(no_constructors)]
+#[er(no_new)]
 pub struct Payload<T: ?Sized> {
     pub value: T,
 }
@@ -19,9 +19,9 @@ pub fn unsized_field() {
 #[derive(ErFormat)]
 pub struct Data<T> {
     pub name: String,
-    #[er(censor)]
+    #[er(fmt_censor)]
     pub secret: T,
-    #[er(skip)]
+    #[er(fmt_skip)]
     pub handle: T,
     pub marker: PhantomData<T>,
 }
@@ -53,11 +53,11 @@ pub enum Choice<'a, T, U> {
     Named {
         text: &'a str,
     },
-    Tuple(u8, #[er(skip)] U, #[er(censor)] U),
-    #[er(format = "value {value}; secret {secret:x}")]
+    Tuple(u8, #[er(fmt_skip)] U, #[er(fmt_censor)] U),
+    #[er(fmt = "value {value}; secret {secret:x}")]
     Custom {
         value: T,
-        #[er(censor)]
+        #[er(fmt_censor)]
         secret: U,
     },
 }
@@ -84,7 +84,7 @@ pub fn variants() {
 pub struct Unit;
 
 #[derive(ErFormat)]
-#[er(format = "{0:?}")]
+#[er(fmt = "{0:?}")]
 pub struct Tuple(pub String);
 #[test]
 pub fn unit_and_tuple() {
@@ -93,7 +93,7 @@ pub fn unit_and_tuple() {
 }
 
 #[derive(Er)]
-#[er(display = "failed {name}", display_alt = Self::details, debug = Self::details)]
+#[er(fmt_display = "failed {name}", fmt_display_alt = Self::details, fmt_debug = Self::details)]
 pub struct Failure<T> {
     pub name: String,
     pub data: T,

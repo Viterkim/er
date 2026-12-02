@@ -25,7 +25,7 @@ pub fn recursive() {
     );
 
     #[derive(Er)]
-    #[er(display = "{below:?}")]
+    #[er(fmt_display = "{below:?}")]
     struct Nested<T> {
         value: T,
         below: Vec<Self>,
@@ -83,14 +83,14 @@ pub struct GenericErr<T> {
 
 #[derive(Er)]
 pub struct Tagged<T> {
-    #[er(skip)]
+    #[er(fmt_skip)]
     pub marker: PhantomData<T>,
     pub below: Vec<Tagged<T>>,
 }
 
 #[derive(Er)]
 pub struct SelfTagged<T> {
-    #[er(censor)]
+    #[er(fmt_censor)]
     pub marker: PhantomData<T>,
     pub below: Vec<Self>,
 }

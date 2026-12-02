@@ -1,5 +1,7 @@
 # Good and bad (old habits die hard)
 
+Pretty much all of these are the same habit: deciding stuff with text, helpers and searching instead of using types.
+
 ## We are not javascript, don't jam everything into a String
 
 ```rust
@@ -27,6 +29,31 @@ PortErr { msg: "Incorrect port", port: 85 } @ src/main.rs:11:9
 
 The display/debug already shows it nicely, forcing it all into a string gains nothing and now your caller has to parse `85` back out of a string if they need it. Keep the message static and put the values next to it, reaching for `format!` in an error usually means you're missing a field.
 
+## You don't need a format
+
+```rust
+// Bad
+#[derive(Er)]
+#[er(fmt = "worker failed to start")]
+pub struct StartErr {
+    pub reason: StartReason,
+    pub attempt: u32,
+}
+
+// Good
+#[derive(Er)]
+pub struct StartErr {
+    pub reason: StartReason,
+    pub attempt: u32,
+}
+```
+
+```text
+StartErr { reason: Refused, attempt: 3 } @ src/worker.rs:31:9
+```
+
+The type name and fields already say what happened. Adding `#[er(fmt = ..)]` usually just hides fields you actually need when something breaks (like `reason` above).
+
 ## Never rebuild a tree with map_err (or drop it on bail)
 
 ```rust
@@ -42,9 +69,36 @@ if let Err(t) = read_device() {
 read_device().er_with(|err| err.code)
 ```
 
-This is #1 mistake from other report style error handling libs, you will one day accidentally nuke the tree, avoid map_err.
+This is the #1 mistake from other report style error handling libs, you will one day accidentally nuke the tree, avoid map_err.
 
-`er_new!` is for starting a brand new error. If a call already gave you an error, ALWAYS add onto it with `.er()` or `.er_with()` so you don't lose what happened underneath.
+Don't rebuild a tree from `t.top`. If a call already gave you an error, add onto it with `.er()` or `.er_with()` so you keep the original error, its location and everything below it.
+
+## When handling a failure fails too, keep both
+
+```rust
+// Bad, the failed reply replaces why we were replying
+if let Err(failure) = run(op) {
+    post(Reply::Failed(op)).er(|| ServeErr::failed(op))?;
+}
+
+// Good, both go under the new error you return
+if let Err(failure) = run(op) {
+    er_bail!(ServeErr::failed(op), [failure, post(Reply::Failed(op))]);
+}
+
+// Good, keep the tree you already have and add cleanup below it
+if let Err(failure) = load(op) {
+    er_bail!(failure, [cleanup(op)]);
+}
+```
+
+```text
+ServeErr::Failed { op: 7 } @ src/serve.rs:24:9
+|- RunErr @ src/serve.rs:15:5
+`- PostErr @ src/serve.rs:19:5
+```
+
+This is the tree nuke again with extra steps. With the bad one the report says the post failed and nobody knows what we were posting about. Both failures go below your error and the list skips any `Ok` results.
 
 ## Carry a shared case/logical flow data up
 
@@ -71,7 +125,8 @@ Mapping another error into yours is fine one layer up, but if the same case has 
 
 ```rust
 // Bad
-let config = read_config(path).er::<LoadErr>(())?;
+let config = read_config(path).er::<LoadErr>(LoadErr::config)?;
+let mode = input.er(|| LoadErr::Missing)?;
 
 match load_file(path) {
     Ok(file) => file,
@@ -79,7 +134,8 @@ match load_file(path) {
 }
 
 // Good
-let config = read_config(path).er(())?;
+let config = read_config(path).er(LoadErr::config)?;
+let mode = input.er(LoadErr::missing)?;
 
 match load_file(path) {
     Ok(file) => file,
@@ -87,7 +143,7 @@ match load_file(path) {
 }
 ```
 
-Your function already returns `ErResult<_, LoadErr>`, `::<LoadErr>` is just spam (you only need the turbofish inside `er_all!` or mid chain where Rust can't infer it yet). And when you already matched `Err(error)`, you can give both the new error and the cause to `er_bail!` (or `er_new!` if you want the tree back) instead of wrapping it back into `Err(error).er(..)`.
+The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. And when you already matched `Err(error)`, pass both straight to `er_bail!` instead of wrapping it back into `Err(error).er(..)`.
 
 
 ## NEVER put a tree in a field
@@ -95,9 +151,9 @@ Your function already returns `ErResult<_, LoadErr>`, `::<LoadErr>` is just spam
 ```rust
 // Bad
 #[derive(Clone, Er)]
-#[er(format = Self::report)]
+#[er(fmt = Self::report)]
 pub struct OpenFailure {
-    #[er(skip)]
+    #[er(fmt_skip)]
     cause: ErShared<ErTree<OpenErr>>,
 }
 
@@ -106,7 +162,7 @@ pub opened: Result<Speaker, ErSharedTree<OpenErr>>,
 self.opened.as_ref().er(|| PlayErr::closed(id))?;
 ```
 
-Errors go in the tree. A tree hiding in a field won't show up in reports and `er_find` can't see it, so you end up writing your own report function just to print it (like `format = Self::report` above). When a bunch of places need the same failure, `.er_share()` it and put it below your error like anything else (the derive even warns you). 
+Errors go in the tree. A tree hiding in a field won't show up in reports and `er_find` can't see it, so you end up writing your own report function just to print it. When a bunch of places need the same failure, `.er_share()` it and put it below your error like anything else.
 
 ## Save reports at arrival
 
@@ -121,12 +177,30 @@ pub fn render<E: Error + 'static>(error: &ErTree<E>) -> String {
 }
 
 // Good, prints with every report from now on
-client.send(request).er_save("server", |err| &err.body).er(id)?;
+client.send(request).er_save_with("server", |err| &err.body).er(id)?;
 ```
 
-If a library hands you a report string on its error, `.er_save()` it right where it comes in instead of writing some custom `render()` helper nobody remembers. (If the library returns `(error, report)`, the good old `.er()` already does this for you.)
+If a library hands you a report string on its error, `.er_save_with()` it right where it comes in instead of writing some custom `render()` helper nobody remembers. (If the library returns `(error, report)`, the good old `.er()` already does this for you.)
 
-`.er_save()` is for actual reports from somewhere else (maybe on a type you are given).
+## Don't use .er_save() or .er_add() as fields
+
+```rust
+// Bad, local values and a single-line library error stuffed into .er_save()
+read(path).er(()).er_save("path", path.display().to_string())?;
+if let Err(msg) = image.validate() {
+    er_bail!(PaintErr::Validate.er_save("iced", msg));
+}
+
+// Bad, turning non-error data into a fake sub error
+js_call().er_val(|js| CacheErr::Browser.er_add(JsData::from(js).as_error()))?;
+
+// Good, data about this failure goes in fields on the error
+read(path).er(path)?;
+image.validate().er_val(|iced| PaintErr::validate(iced))?;
+js_call().er_val(|js| CacheErr::browser(js))?;
+```
+
+Put data about this failure in fields on your error (paths, IDs, `ErPanic`, `JsData`, or a one-line string error). Sub errors are for other failures, and `.er_save()` is for full reports from outside your tree or stack traces.
 
 ## Don't throw away your error type for a String
 
@@ -137,18 +211,22 @@ If a library hands you a report string on its error, `.er_save()` it right where
 Saved(Result<(), String>),
 save(path).er_report()
 
-// Good (done with the tree / message and you need Debug + Clone): finish with .er_split()
-Saved(Result<(), (SaveErr, String)>),
-save(path).er_split()
-
-// Good (still inside your code, needs Clone, no Debug): sharing is caring 
+// Good (still inside your code, needs Clone, no Debug): share the tree and attach it on arrival
 Saved(Result<(), ErSharedTree<SaveErr>>),
 save(path).er_share()
+// on the receiving side, it plugs straight back in as a live sub-tree
+result.er(|| HandleErr::Save)?;
+
+// Good (done with the tree / crossing a boundary, or you need Debug + Clone): finish with .er_split()
+Saved(Result<(), (SaveErr, String)>),
+save(path).er_split()
 ```
+
+Same goes for turning your tree into a snapshot or a `String` just to send it over a channel. If you're still in your own process, use `.er_share()` so you keep the real tree, types and locations.
 
 ## Overusing er_find
 
-You can argue that a flaw with error reporting libs is that they at max only have the top error typed, and that is true, so a way thats easy to get around it is with searching/finding. The issue is that thats a runtime check and now your compiler can't help you if stuff changes.
+You can argue that a flaw with error reporting libs is that they at max only have the top error typed, and that is true, so a way that's easy to get around it is with searching/finding. The issue is that that's a runtime check and now your compiler can't help you if stuff changes.
 
 ```rust
 // Bad, somewhere way up
@@ -159,14 +237,63 @@ if let Some(OwnerErr::Capacity) = error.er_find::<OwnerErr>() {
 // Good, one layer up, then your caller just matches SourceErr::Capacity
 publish(bytes).er_with(|err| match err {
     OwnerErr::Capacity | OwnerErr::Exhausted => SourceErr::Capacity,
-    _ => SourceErr::failed(bytes),
+    OwnerErr::Failed => SourceErr::failed(bytes),
 })?;
 ```
+
+## Showing an error isn't deciding anything
+
+```rust
+// Bad, picking words from inside the tree
+let notice = if error.er_contains::<DeviceBusy>() {
+    "Microphone is busy"
+} else {
+    "Microphone failed"
+};
+status.set(notice);
+
+// Good, say what went wrong, nothing chosen
+status.set(error.er_report());
+
+// Good, logic matches your own type (set with .er_with one layer down)
+if let MicErr::Busy = error.top {
+    retry_later();
+}
+```
+
+Just show the report instead of searching the tree to write custom notices. Only add enum cases when your code actually does something different on them (like retrying or falling back), and match on your own top error.
+
+## Don't escape into Option (or let _ it away)
+
+```rust
+// Bad, a broken address and "no route" look exactly the same
+fn route(server: &str) -> Option<Route> {
+    let url = server_url(server).ok()?;
+    let stored = Reflect::get(&storage, &"route".into()).ok()?;
+    ..
+}
+
+let _ = socket.close().await;
+
+// Good, the failure keeps going up
+fn route(server: &str) -> ErResult<Route, RouteErr> {
+    let url = server_url(server).er(server)?;
+    let stored = Reflect::get(&storage, &"route".into()).er_val(|js| (server, js))?;
+    ..
+}
+
+// Nothing listens anymore, so a failed send means nothing
+let _ = finished.send(result);
+```
+
+`.ok()?` is the cheapest way out of an error, and after it nobody above knows anything failed. Between `.er()` and `.er_val()` you can handle pretty much anything, so don't drop into `Option` just to use `?` (only use `Option` when missing really is a normal answer).
+
+If there's a fallback, let the caller see the error and decide. And if you ignore a result with `let _ =`, leave a quick comment on why it's fine to drop.
 
 ## Add what you know, don't pass it down
 
 ```rust
-// Bad, parse_port doesn't touch path (dont pass it down)
+// Bad, parse_port doesn't touch path (don't pass it down)
 pub fn load_config(path: &Path) -> ErResult<u16, LoadConfigErr> {
     let text = fs::read_to_string(path).er(path)?;
     parse_port(&text, path).er(path)

@@ -7,7 +7,7 @@ pub fn unit() -> ErTest {
     assert_eq!(Ok::<_, ()>(85).er_test()?, 85);
 
     let err = Err::<(), _>(()).er_test().unwrap_err();
-    assert!(err.tree.nodes.is_empty());
+    assert!(err.tree.sub.is_empty());
 
     Ok(())
 }
@@ -25,12 +25,34 @@ pub fn nested_helpers() {
     }
 
     let error = outer().unwrap_err();
-    assert_eq!(error.er_find_all::<ErTestError>().count(), 1);
+    // Each layer keeps its line, without lines there's nothing to keep.
+    let layers = if cfg!(feature = "src_locations") {
+        2
+    } else {
+        1
+    };
+    assert_eq!(error.er_find_all::<ErTestError>().count(), layers);
 
-    let error = Err::<(), _>(io::Error::other("port").er_save("kept", "report"))
+    let error = Err::<(), _>(io::Error::other("port"))
+        .er_save("kept", "report")
         .er_test()
         .unwrap_err();
-    assert_eq!(error.tree.saved[0].title, "kept");
+    assert_eq!(
+        error.tree.er_sub().find_map(ErSub::as_branch).unwrap().sub[0]
+            .as_saved()
+            .unwrap()
+            .title,
+        "kept"
+    );
+}
+
+#[cfg(feature = "src_locations")]
+#[test]
+fn flat_test_location() {
+    let result: Result<Result<(), io::Error>, _> = Err(ErTestError);
+    let line = line!() + 1;
+    let failure = result.er_flat().er_test().unwrap_err();
+    assert_eq!(failure.src_location.unwrap().line(), line);
 }
 
 #[test]
@@ -48,7 +70,18 @@ pub fn tree() {
         Ok(())
     })();
 
-    assert_eq!(result.unwrap_err().tree.nodes[0].nodes.len(), 2);
+    assert_eq!(
+        result
+            .unwrap_err()
+            .tree
+            .er_sub()
+            .find_map(ErSub::as_branch)
+            .unwrap()
+            .er_sub()
+            .filter_map(ErSub::as_branch)
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -138,7 +171,7 @@ pub fn macros() -> ErTest {
     })()
     .unwrap_err();
     let error = er_add!(error, [read_port("nope"), read_port("85")]);
-    assert_eq!(error.nodes.len(), 3);
+    assert_eq!(error.er_sub().filter_map(ErSub::as_branch).count(), 3);
 
     let error = er_try!(ChecksErr::new, [read_port("bad"), read_port("85")]).unwrap_err();
     let failure = read_port("65536").unwrap_err();
@@ -148,8 +181,13 @@ pub fn macros() -> ErTest {
     let _ = (|| -> ErTest { er_bail!(ChecksErr::new) })();
     let _ = (|| -> ErTest { er_bail!(()) })();
 
+    let line = line!() + 1;
     let error = (|| -> ErTest { er_bail!(|| ErTestError) })().unwrap_err();
-    assert!(error.tree.nodes.is_empty());
+    assert_eq!(
+        error.src_location.map(|loc| loc.line()),
+        cfg!(feature = "src_locations").then_some(line)
+    );
+    assert!(error.tree.sub.is_empty());
 
     let error = (|| -> ErTest { er_bail!(|_| "bad port") })().unwrap_err();
     assert!(error.to_string().contains("bad port"));
