@@ -6,4 +6,4 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-er.workspace = true
+er = { path = "../../er", default-features = false, features = ["macros", "src_locations"] }

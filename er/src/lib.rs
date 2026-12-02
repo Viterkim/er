@@ -1,5 +1,13 @@
 #![no_std]
 #![cfg_attr(er_unsync, doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")))]
+#![cfg_attr(
+    not(er_unsync),
+    doc = "
+[overusing-er-find]: #overusing-er_find
+[er-wrap]: #wrap
+[er-macros]: #macros
+"
+)]
 #![cfg_attr(not(er_unsync), doc = include_str!("../docs/examples.md"))]
 #![cfg_attr(not(er_unsync), doc = include_str!("../docs/good-and-bad.md"))]
 #![cfg_attr(not(er_unsync), doc = include_str!("../docs/macros.md"))]
@@ -8,7 +16,6 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-// Only the items re-exported below are the API, the modules are just where they live.
 mod aggregate;
 mod impls;
 mod internal;
@@ -66,7 +73,7 @@ pub mod er_internal {
 
 #[cfg(feature = "macros")]
 #[doc(hidden)]
-pub use er_macros::{__er_all_results, __er_assert_err, __er_bail_nodes, __er_try_results};
+pub use er_macros::{__er_all_results, __er_assert_err, __er_bail_branches, __er_try_results};
 #[cfg(feature = "macros")]
 #[doc(inline)]
 pub use er_macros::{Er, ErFormat};
@@ -83,6 +90,4 @@ pub use types_main::*;
 #[doc(inline)]
 pub use types_test::*;
 #[doc(inline)]
-pub use walk::{ErEntries, ErEntry, ErEntryKind, ErFindAll, ErNodes, ErSources};
-#[doc(inline)]
-pub use wrapped::{ErWrapExt, ErWrapIteratorExt, ErWrapResultExt};
+pub use walk::{ErEntry, ErEntryKind, ErFindAll, ErSources, ErWalkItem, ErWalkTree};

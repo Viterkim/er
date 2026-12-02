@@ -62,6 +62,27 @@ pub fn visits_once() {
     }
 }
 
+#[cfg(target_has_atomic = "ptr")]
+#[test]
+pub fn shared_diamonds() {
+    let mut shared = ErTree::from(fmt::Error).er_share();
+    for _ in 0..24 {
+        shared = ErTree::new(fmt::Error, [shared.clone(), shared]).er_share();
+    }
+
+    let last = shared
+        .clone()
+        .into_er_branch()
+        .er_save("local", "last note");
+    let tree = ErTree::new(fmt::Error, [shared.into_er_branch(), last]).er_share();
+    assert!(tree.er_walk_tree().take(4096).count() < 4096);
+
+    let report = tree.er_report();
+    assert!(report.contains("[shared children shown above]"));
+    assert!(report.ends_with("last note"));
+    assert_eq!(tree.er_snapshot().er_report(), report);
+}
+
 pub struct NeverFormat;
 impl fmt::Display for NeverFormat {
     fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -82,7 +103,7 @@ pub fn query_does_not_format() {
 
     assert!(error.er_find::<AbsentErr>().is_none());
     assert!(error.er_contains::<NeverFormat>());
-    let _ = error.er_descendants().count();
+    let _ = error.er_walk_tree().count();
 
     let _owned = error;
 }

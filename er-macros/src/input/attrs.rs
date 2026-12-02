@@ -1,4 +1,5 @@
 use crate::names::plain;
+use proc_macro2::Span;
 use syn::{Attribute, Error, Expr, ExprPath, Ident, LitStr, Meta, Path, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,7 +9,7 @@ pub enum FieldMode {
     Censor,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceMode {
     Normal,
     Deref,
@@ -64,7 +65,7 @@ pub struct ContainerOptions {
     pub er_path: Path,
     pub wrap: Option<WrapOptions>,
     pub format: FormatOptions,
-    pub no_constructors: bool,
+    pub no_new: bool,
 }
 
 pub fn er_attributes(attributes: &[Attribute]) -> impl Iterator<Item = &Attribute> {
@@ -87,33 +88,38 @@ pub fn require_list(attribute: &Attribute, expected: &str) -> Result<()> {
     }
 }
 
+fn no_new(meta: &syn::meta::ParseNestedMeta<'_>, set: &mut bool) -> Result<()> {
+    if *set {
+        return Err(meta.error("you already set `no_new`, drop the duplicate"));
+    }
+    if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
+        return Err(meta.error("`no_new` doesn't take a value, just write `#[er(no_new)]`"));
+    }
+
+    *set = true;
+    Ok(())
+}
+
 pub fn container(attributes: &[Attribute]) -> Result<ContainerOptions> {
-    const EXPECTED: &str = "the type takes `format`, `display`, `display_alt`, `debug`, `crate = ...`, `wrap` or `no_constructors`";
+    const EXPECTED: &str = "the type takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`";
 
     let mut er_path = None;
     let mut wrap_options = None;
     let mut formats = FormatOptions::default();
-    let mut no_constructors = false;
+    let mut skip_constructors = false;
 
     for attribute in er_attributes(attributes) {
         require_list(attribute, EXPECTED)?;
 
         attribute.parse_nested_meta(|meta| {
-            if meta.path.is_ident("no_constructors") {
-                if no_constructors {
-                    return Err(meta.error("you already set `no_constructors`, drop the duplicate"));
-                }
-                if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                    return Err(meta.error("`no_constructors` doesn't take a value, just write `#[er(no_constructors)]`"));
-                }
-                no_constructors = true;
-                return Ok(());
+            if meta.path.is_ident("no_new") {
+                return no_new(&meta, &mut skip_constructors);
             }
 
-            if meta.path.is_ident("format")
-                || meta.path.is_ident("display")
-                || meta.path.is_ident("display_alt")
-                || meta.path.is_ident("debug")
+            if meta.path.is_ident("fmt")
+                || meta.path.is_ident("fmt_display")
+                || meta.path.is_ident("fmt_display_alt")
+                || meta.path.is_ident("fmt_debug")
             {
                 format(&meta, &mut formats)?;
                 return Ok(());
@@ -143,12 +149,12 @@ pub fn container(attributes: &[Attribute]) -> Result<ContainerOptions> {
                 return Err(meta.error("`show_in_parent` goes on the `#[er(source)]` field"));
             }
 
-            if meta.path.is_ident("skip")
-                || meta.path.is_ident("censor")
+            if meta.path.is_ident("fmt_skip")
+                || meta.path.is_ident("fmt_censor")
                 || meta.path.is_ident("exact")
                 || meta.path.is_ident("source")
             {
-                return Err(meta.error("`skip`, `censor`, `exact` and `source` go on a field, not on the type"));
+                return Err(meta.error("`fmt_skip`, `fmt_censor`, `exact` and `source` go on a field, not on the type"));
             }
 
             if meta.path.is_ident("into_report_string") {
@@ -159,11 +165,17 @@ pub fn container(attributes: &[Attribute]) -> Result<ContainerOptions> {
         })?;
     }
 
+    let er_path = er_path.unwrap_or_else(|| {
+        let mut path = Path::from(Ident::new("er", Span::call_site()));
+        path.leading_colon = Some(Default::default());
+        path
+    });
+
     Ok(ContainerOptions {
-        er_path: er_path.unwrap_or_else(|| syn::parse_quote!(::er)),
+        er_path,
         wrap: wrap_options,
         format: formats,
-        no_constructors,
+        no_new: skip_constructors,
     })
 }
 
@@ -235,14 +247,14 @@ pub fn wrap(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<WrapOptions> {
 }
 
 pub fn format(meta: &syn::meta::ParseNestedMeta<'_>, options: &mut FormatOptions) -> Result<()> {
-    let (slot, name) = if meta.path.is_ident("display") {
-        (&mut options.display, "display")
-    } else if meta.path.is_ident("display_alt") {
-        (&mut options.display_alt, "display_alt")
-    } else if meta.path.is_ident("debug") {
-        (&mut options.debug, "debug")
+    let (slot, name) = if meta.path.is_ident("fmt_display") {
+        (&mut options.display, "fmt_display")
+    } else if meta.path.is_ident("fmt_display_alt") {
+        (&mut options.display_alt, "fmt_display_alt")
+    } else if meta.path.is_ident("fmt_debug") {
+        (&mut options.debug, "fmt_debug")
     } else {
-        (&mut options.shared, "format")
+        (&mut options.shared, "fmt")
     };
     if slot.is_some() {
         return Err(meta.error(format!("you already set `{name}`, drop the duplicate")));
@@ -265,29 +277,36 @@ pub fn format_value(input: syn::parse::ParseStream<'_>) -> Result<FormatValue> {
     }
 }
 
-pub fn variant(attributes: &[Attribute]) -> Result<FormatOptions> {
+pub fn variant(attributes: &[Attribute]) -> Result<(FormatOptions, bool)> {
+    const EXPECTED: &str =
+        "a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug` or `no_new`";
     let mut formats = FormatOptions::default();
+    let mut skip_constructors = false;
     for attribute in er_attributes(attributes) {
-        require_list(attribute, "a variant takes `#[er(format = \"...\")]`")?;
+        require_list(attribute, EXPECTED)?;
         attribute.parse_nested_meta(|meta| {
-            if meta.path.is_ident("no_constructors") {
-                return Err(meta.error("`no_constructors` goes on the struct or enum itself"));
+            if meta.path.is_ident("no_new") {
+                return no_new(&meta, &mut skip_constructors);
             }
-            if !meta.path.is_ident("format") && !meta.path.is_ident("display") && !meta.path.is_ident("display_alt") && !meta.path.is_ident("debug") {
-                return Err(meta.error(
-                    "a variant takes `format`, `display`, `display_alt` or `debug`, field options go on a field and `wrap` or `crate` on the enum",
-                ));
+            if !meta.path.is_ident("fmt")
+                && !meta.path.is_ident("fmt_display")
+                && !meta.path.is_ident("fmt_display_alt")
+                && !meta.path.is_ident("fmt_debug")
+            {
+                return Err(meta.error(format!(
+                    "{EXPECTED}, field options go on a field and `wrap` or `crate` on the enum"
+                )));
             }
             format(&meta, &mut formats)?;
             Ok(())
         })?;
     }
 
-    Ok(formats)
+    Ok((formats, skip_constructors))
 }
 
 pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
-    const EXPECTED: &str = "a field takes `skip`, `censor`, `exact`, `source`, `show_in_parent`, `default` or `src_location`";
+    const EXPECTED: &str = "a field takes `fmt_skip`, `fmt_censor`, `exact`, `source`, `show_in_parent`, `default` or `src_location`";
 
     let mut mode = FieldMode::Normal;
     let mut exact = false;
@@ -392,21 +411,21 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                 return Ok(());
             }
 
-            let found = if meta.path.is_ident("skip") {
+            let found = if meta.path.is_ident("fmt_skip") {
                 FieldMode::Skip
-            } else if meta.path.is_ident("censor") {
+            } else if meta.path.is_ident("fmt_censor") {
                 FieldMode::Censor
-            } else if meta.path.is_ident("format") {
-                return Err(meta.error("`format` doesn't go on a field, put it on the struct or variant"));
-            } else if meta.path.is_ident("display")
-                || meta.path.is_ident("display_alt")
-                || meta.path.is_ident("debug")
+            } else if meta.path.is_ident("fmt") {
+                return Err(meta.error("`fmt` doesn't go on a field, put it on the struct or variant"));
+            } else if meta.path.is_ident("fmt_display")
+                || meta.path.is_ident("fmt_display_alt")
+                || meta.path.is_ident("fmt_debug")
             {
                 return Err(
-                    meta.error("`display` and `debug` don't go on a field, put them on the struct, enum or variant")
+                    meta.error("`fmt_display`, `fmt_display_alt` and `fmt_debug` don't go on a field, put them on the struct, enum or variant")
                 );
-            } else if meta.path.is_ident("no_constructors") {
-                return Err(meta.error("`no_constructors` goes on the struct or enum itself"));
+            } else if meta.path.is_ident("no_new") {
+                return Err(meta.error("`no_new` goes on the type or an enum variant"));
             } else if meta.path.is_ident("wrap") || meta.path.is_ident("crate") {
                 return Err(meta.error(
                     "`wrap` and `crate` are type options; put them on the struct or enum, \
@@ -416,12 +435,15 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                 return Err(meta.error(EXPECTED));
             };
 
+            if mode == found {
+                return Err(meta.error("set twice, drop one"));
+            }
             if mode != FieldMode::Normal {
-                return Err(meta.error("pick `skip` or `censor`, not both"));
+                return Err(meta.error("pick `fmt_skip` or `fmt_censor`, not both"));
             }
 
             if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                return Err(meta.error("`skip` and `censor` don't take a value, write them on their own"));
+                return Err(meta.error("`fmt_skip` and `fmt_censor` don't take a value, write them on their own"));
             }
 
             mode = found;
@@ -439,7 +461,7 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
         if mode == FieldMode::Skip {
             return Err(Error::new_spanned(
                 flag,
-                "`show_in_parent` and `skip` fight each other, pick one",
+                "`show_in_parent` and `fmt_skip` fight each other, pick one",
             ));
         }
     }

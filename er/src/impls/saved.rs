@@ -1,15 +1,20 @@
 use crate::impls::error::report_string;
 use crate::render::LineWriter;
-use crate::types::Shared;
+#[cfg(feature = "stack_traces")]
+use crate::render::not_yours;
+
+use crate::impls::saved;
+use crate::impls::snapshot::TraceCache;
 use crate::{
-    ErBoxError, ErBuildFrom, ErEntries, ErErrorContextExt, ErErrorExt, ErErrorWithSaved, ErPart,
-    ErPresentationExt, ErReady, ErReportText, ErResult, ErResultSaveExt, ErSaveExt, ErSaveInput,
-    ErSaveRef, ErSaved, ErSavedKind, ErSavedList, ErSavedSnapshot, ErSavedTree, ErSnapshot, ErTree,
-    ErWithReport, ErWithSaves, IntoErPart, IntoErSnapshot, IntoErTree,
+    ErBoxError, ErBranch, ErErrorExt, ErPresentationExt, ErReady, ErReportText, ErResult,
+    ErResultSaveExt, ErSaveExt, ErSaveInput, ErSaveRef, ErSaved, ErSavedKind, ErSavedResult,
+    ErSavedSnapshot, ErSavedTree, ErSnapshot, ErTree, ErWithReport, ErWithSaves, InternalReport,
+    IntoErBranch, IntoErSnapshot, IntoErTree,
 };
-use crate::{ErBoxedInput, ErReportError, ErWithFields};
+use crate::{ErBoxedInput, ErReportError};
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 use crate::{ErShareReportExt, ErShared, ErSharedTree};
+use crate::{ErSnapshotRow, ErSub, ErTestFailure};
 use alloc::borrow::Cow;
 #[cfg(feature = "stack_traces")]
 use alloc::string::ToString;
@@ -18,152 +23,36 @@ use alloc::sync::Arc;
 use alloc::{borrow::ToOwned, boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::{
     any::type_name,
-    borrow::Borrow,
     error::Error,
     fmt::{self, Write as _},
     hash::{Hash, Hasher},
     ops::Deref,
-    slice,
 };
 #[cfg(feature = "stack_traces")]
-use std::{
-    backtrace::{Backtrace, BacktraceStatus},
-    collections::{HashMap, HashSet},
-};
+use std::backtrace::Backtrace;
 
-impl ErSavedList {
-    pub fn push(&mut self, saved: ErSaved) {
-        match self.0.as_mut() {
-            Some(entries) => saved_entries_mut(entries).push(saved),
-            None => self.0 = Some(Shared::new(alloc::vec![saved])),
-        }
-    }
-
-    /// Move all of `other` to the end of this one. A list shared with this one is already here and stays as it is.
-    #[inline]
-    pub fn append(&mut self, other: &mut Self) {
-        if let Some(incoming) = other.0.take() {
-            self.append_some(incoming);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn append_some(&mut self, incoming: Shared<Vec<ErSaved>>) {
-        let Some(entries) = self.0.as_mut() else {
-            self.0 = Some(incoming);
-            return;
-        };
-
-        // The same list again is one shared failure sitting under two parents, its reports are already here.
-        #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
-        if Shared::ptr_eq(entries, &incoming) {
-            return;
-        }
-
-        let entries = saved_entries_mut(entries);
-        #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
-        match Shared::try_unwrap(incoming) {
-            Ok(mut owned) => entries.append(&mut owned),
-            Err(shared) => extend_missing(entries, &shared),
-        }
-        #[cfg(not(any(er_unsync, target_has_atomic = "ptr")))]
-        {
-            let mut incoming = incoming;
-            entries.append(&mut incoming);
+pub fn push_save(sub: &mut Vec<ErSub>, save: Option<ErSaved>) {
+    if let Some(save) = save {
+        let item = ErSub::Saved(Box::new(save));
+        if sub.capacity() == 0 {
+            *sub = alloc::vec![item];
+        } else {
+            sub.push(item);
         }
     }
 }
 
-/// Copy over the reports this list doesn't have yet. The same shared failure reaching one parent through several
-/// paths, `[&shared, &shared]`, would copy every report again per path, and double the list for every layer
-/// that does it. The report prints a duplicate once anyway.
-///
-/// A repeat lands right after the copy before it, give or take a note, so only the end of the list gets checked.
-/// Checking all of it made an aggregate of 16,000 different shared trees take 33 seconds.
-#[cfg(any(er_unsync, target_has_atomic = "ptr"))]
-fn extend_missing(entries: &mut Vec<ErSaved>, incoming: &[ErSaved]) {
-    let start = entries.len().saturating_sub(incoming.len() + 4);
-    let end = entries.len();
-
-    if incoming.len().saturating_mul(end - start) <= 4096 {
-        for entry in incoming {
-            if !entries[start..end].contains(entry) {
-                entries.push(entry.clone());
-            }
-        }
-
-        return;
-    }
-
-    let mut index: Vec<(u64, usize)> = (start..end)
-        .map(|position| (saved_hash(&entries[position]), position))
-        .collect();
-    index.sort_unstable();
-
-    for entry in incoming {
-        let hash = saved_hash(entry);
-        let first = index.partition_point(|&(other, _)| other < hash);
-        let present = index[first..]
-            .iter()
-            .take_while(|&&(other, _)| other == hash)
-            .any(|&(_, position)| entries[position] == *entry);
-
-        if !present {
-            entries.push(entry.clone());
-        }
-    }
-}
-
-fn saved_hash(entry: &ErSaved) -> u64 {
-    let mut hasher = Fnv(0xcbf2_9ce4_8422_2325);
-    entry.hash(&mut hasher);
-
-    hasher.0
-}
-
-fn saved_entries_mut(entries: &mut Shared<Vec<ErSaved>>) -> &mut Vec<ErSaved> {
-    #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
-    {
-        Shared::make_mut(entries)
-    }
-    #[cfg(not(any(er_unsync, target_has_atomic = "ptr")))]
-    {
-        entries
-    }
-}
-impl Deref for ErSavedList {
-    type Target = [ErSaved];
-
-    fn deref(&self) -> &[ErSaved] {
-        self.0.as_deref().map_or(&[], Vec::as_slice)
-    }
-}
-impl PartialEq for ErSavedList {
-    fn eq(&self, other: &Self) -> bool {
-        self[..] == other[..]
-    }
-}
-impl Eq for ErSavedList {}
-impl Hash for ErSavedList {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self[..].hash(state);
-    }
-}
-
-impl<'a> IntoIterator for &'a ErSavedList {
-    type Item = &'a ErSaved;
-    type IntoIter = slice::Iter<'a, ErSaved>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
+pub fn append_saves(sub: &mut Vec<ErSub>, saves: Vec<ErSaved>) {
+    if !saves.is_empty() {
+        sub.reserve_exact(saves.len());
+        sub.extend(saves.into_iter().map(|save| ErSub::Saved(Box::new(save))));
     }
 }
 
 impl fmt::Display for ErSaved {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(formatter, "---- Saved: {} ----", self.title)?;
-        let mut body = LineWriter::indent(formatter, "");
+        let mut body = LineWriter::indent(formatter as &mut dyn fmt::Write, "");
         write!(body, "{}", self.kind)
     }
 }
@@ -173,7 +62,7 @@ impl fmt::Display for ErSavedKind {
             Self::Text(text) => formatter.write_str(text),
             Self::Snapshot(snapshot) => fmt::Display::fmt(&snapshot.internal_report(), formatter),
             #[cfg(feature = "stack_traces")]
-            Self::StackTrace(trace) => fmt::Display::fmt(trace, formatter),
+            Self::StackTrace(trace) => fmt::Display::fmt(&ShortTrace(trace), formatter),
         }
     }
 }
@@ -200,7 +89,6 @@ impl Hash for ErSavedKind {
                 state.write_u8(1);
                 snapshot.hash(state);
             }
-            // Two traces are the same when they're the same capture, like `eq` above.
             #[cfg(feature = "stack_traces")]
             Self::StackTrace(trace) => {
                 state.write_u8(2);
@@ -225,7 +113,6 @@ impl From<&String> for ErSavedKind {
         Self::Text(text.clone())
     }
 }
-// What `String::from_utf8_lossy` hands you, which is how most response bodies arrive.
 impl From<Cow<'_, str>> for ErSavedKind {
     fn from(text: Cow<'_, str>) -> Self {
         Self::Text(text.into_owned())
@@ -237,13 +124,16 @@ impl From<&Cow<'_, str>> for ErSavedKind {
     }
 }
 impl From<ErSnapshot> for ErSavedKind {
-    fn from(snapshot: ErSnapshot) -> Self {
+    fn from(mut snapshot: ErSnapshot) -> Self {
+        limit_snapshot_in_place(&mut snapshot, SNAPSHOT_LEVELS - 1);
         Self::Snapshot(snapshot)
     }
 }
 impl From<&ErSnapshot> for ErSavedKind {
     fn from(snapshot: &ErSnapshot) -> Self {
-        Self::Snapshot(snapshot.clone())
+        let mut copy = snapshot.clone();
+        limit_snapshot_in_place(&mut copy, SNAPSHOT_LEVELS - 1);
+        Self::Snapshot(copy)
     }
 }
 #[cfg(feature = "stack_traces")]
@@ -252,7 +142,6 @@ impl From<Backtrace> for ErSavedKind {
         Self::StackTrace(Arc::new(trace))
     }
 }
-// A trace you already hold gets shared, not captured again.
 #[cfg(feature = "stack_traces")]
 impl From<Arc<Backtrace>> for ErSavedKind {
     fn from(trace: Arc<Backtrace>) -> Self {
@@ -264,11 +153,11 @@ macro_rules! save_one {
     ($($ty:ty),*) => {
         $(
             impl ErSaveInput for $ty {
-                fn er_save_into(self, title: String, saved: &mut ErSavedList) {
-                    saved.push(ErSaved {
+                fn er_save_into(self, title: String) -> Option<ErSaved> {
+                    Some(ErSaved {
                         title,
                         kind: self.into(),
-                    });
+                    })
                 }
             }
         )*
@@ -282,8 +171,8 @@ macro_rules! save_reference {
 
         $(
             impl ErSaveInput for &&$ty {
-                fn er_save_into(self, title: String, saved: &mut ErSavedList) {
-                    (*self).er_save_into(title, saved);
+                fn er_save_into(self, title: String) -> Option<ErSaved> {
+                    (*self).er_save_into(title)
                 }
             }
         )*
@@ -294,95 +183,95 @@ save_reference!(str, String, Cow<'_, str>, ErSnapshot);
 save_one!(Backtrace, Arc<Backtrace>);
 
 impl<T: ErSaveInput> ErSaveInput for Option<T> {
-    fn er_save_into(self, title: String, saved: &mut ErSavedList) {
-        if let Some(item) = self {
-            item.er_save_into(title, saved);
-        }
+    fn er_save_into(self, title: String) -> Option<ErSaved> {
+        self.and_then(|item| item.er_save_into(title))
     }
 }
 impl<'a, T> ErSaveInput for &'a Option<T>
 where
     &'a T: ErSaveInput,
 {
-    fn er_save_into(self, title: String, saved: &mut ErSavedList) {
-        if let Some(item) = self {
-            item.er_save_into(title, saved);
-        }
+    fn er_save_into(self, title: String) -> Option<ErSaved> {
+        self.as_ref().and_then(|item| item.er_save_into(title))
     }
 }
 impl ErSaveRef for str {
-    fn er_save_ref(&self, title: String, saved: &mut ErSavedList) {
-        self.er_save_into(title, saved);
+    fn er_save_ref(&self, title: String) -> Option<ErSaved> {
+        self.er_save_into(title)
     }
 }
 impl ErSaveRef for String {
-    fn er_save_ref(&self, title: String, saved: &mut ErSavedList) {
-        self.as_str().er_save_into(title, saved);
+    fn er_save_ref(&self, title: String) -> Option<ErSaved> {
+        self.as_str().er_save_into(title)
     }
 }
 impl ErSaveRef for Cow<'_, str> {
-    fn er_save_ref(&self, title: String, saved: &mut ErSavedList) {
-        self.er_save_into(title, saved);
+    fn er_save_ref(&self, title: String) -> Option<ErSaved> {
+        self.er_save_into(title)
     }
 }
 impl ErSaveRef for ErSnapshot {
-    fn er_save_ref(&self, title: String, saved: &mut ErSavedList) {
-        self.er_save_into(title, saved);
+    fn er_save_ref(&self, title: String) -> Option<ErSaved> {
+        self.er_save_into(title)
+    }
+}
+#[cfg(feature = "stack_traces")]
+impl ErSaveRef for Arc<Backtrace> {
+    fn er_save_ref(&self, title: String) -> Option<ErSaved> {
+        Arc::clone(self).er_save_into(title)
     }
 }
 impl<T: ErSaveRef> ErSaveRef for Option<T> {
-    fn er_save_ref(&self, title: String, saved: &mut ErSavedList) {
-        if let Some(item) = self {
-            item.er_save_ref(title, saved);
-        }
+    fn er_save_ref(&self, title: String) -> Option<ErSaved> {
+        self.as_ref().and_then(|item| item.er_save_ref(title))
     }
 }
 impl<T: ErSaveRef + ?Sized> ErSaveRef for &T {
-    fn er_save_ref(&self, title: String, saved: &mut ErSavedList) {
-        (*self).er_save_ref(title, saved);
+    fn er_save_ref(&self, title: String) -> Option<ErSaved> {
+        (*self).er_save_ref(title)
     }
 }
 
 #[diagnostic::do_not_recommend]
 impl<F: FnOnce() -> T, T: ErSaveInput> ErSaveInput for F {
-    fn er_save_into(self, title: String, saved: &mut ErSavedList) {
-        self().er_save_into(title, saved);
+    fn er_save_into(self, title: String) -> Option<ErSaved> {
+        self().er_save_into(title)
     }
 }
 
-impl<T> ErErrorWithSaved<T> {
-    #[doc(hidden)]
-    pub const fn new(value: T) -> Self {
-        Self {
-            value,
-            saved: ErSavedList(None),
-        }
-    }
-
-    fn saving(mut self, title: impl Into<String>, saved: impl ErSaveInput) -> Self {
-        saved.er_save_into(title.into(), &mut self.saved);
-        self
-    }
-
-    #[doc(hidden)]
+#[doc(hidden)]
+pub trait ErSaveFailure<Mode>: Sized {
+    type Output;
     #[track_caller]
-    pub fn build<A: ErBuildFrom<T, Form>, Form>(self) -> ErErrorWithSaved<A> {
-        ErErrorWithSaved {
-            value: A::er_build_from(self.value),
-            saved: self.saved,
-        }
+    fn save_failure(self, save: Option<ErSaved>) -> Self::Output;
+
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    fn save_value(self, title: impl Into<String>, saved: impl ErSaveInput) -> Self::Output {
+        self.save_failure(saved.er_save_into(title.into()))
     }
 }
 
-impl<T, E> ErResultSaveExt for Result<T, E> {
+impl<T, E: ErSaveFailure<Mode>, Mode> ErResultSaveExt<Mode> for Result<T, E> {
     type Ok = T;
     type Err = E;
+    type Output = E::Output;
 
-    fn er_save<S: ErSaveRef + ?Sized>(
+    #[track_caller]
+    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> Result<T, E::Output> {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.save_value(title, saved)),
+        }
+    }
+
+    #[track_caller]
+    fn er_save_with<S: ErSaveRef + ?Sized>(
         self,
         title: impl Into<String>,
         saved: impl FnOnce(&E) -> &S,
-    ) -> Result<T, ErErrorWithSaved<E>> {
+    ) -> Result<T, E::Output> {
         match self {
             Ok(value) => Ok(value),
             Err(error) => Err(save_on(error, title, saved)),
@@ -390,155 +279,138 @@ impl<T, E> ErResultSaveExt for Result<T, E> {
     }
 }
 
-// Saving always builds a String. Built in the caller, it made each successful call 5 times as expensive.
 #[cold]
 #[inline(never)]
-fn save_on<E, S: ErSaveRef + ?Sized>(
+#[track_caller]
+fn save_on<E: ErSaveFailure<Mode>, S: ErSaveRef + ?Sized, Mode>(
     error: E,
     title: impl Into<String>,
     saved: impl FnOnce(&E) -> &S,
-) -> ErErrorWithSaved<E> {
-    let mut result = ErErrorWithSaved::new(error);
-    saved(&result.value).er_save_ref(title.into(), &mut result.saved);
-
-    result
+) -> E::Output {
+    let save = saved(&error).er_save_ref(title.into());
+    error.save_failure(save)
 }
 
-impl<E> ErErrorWithSaved<E> {
-    /// Share this error with its saved reports.
-    #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
-    #[track_caller]
-    pub fn er_share<Input>(self) -> ErSharedTree<E::Error>
-    where
-        E: ErSavedError<Input>,
-    {
-        self.into_tree().er_share()
-    }
+impl<E: ErOwnedFailure> ErSaveFailure<ErSavedTree> for E {
+    type Output = Self;
 
-    /// The tree with your error on top and the reports saved, when you need it in hand. `er_bail!` does this for you.
-    #[track_caller]
-    pub fn into_tree<Input>(self) -> ErTree<E::Error>
-    where
-        E: ErSavedError<Input>,
-    {
-        self.value.into_saved_tree(self.saved)
-    }
-}
-
-#[doc(hidden)]
-pub trait ErSavedError<Input>: Sized {
-    type Error;
-
-    #[track_caller]
-    fn into_saved_tree(self, saved: ErSavedList) -> ErTree<Self::Error>;
-}
-macro_rules! save_plain_error {
-    ($kind:ty, $presentation:ty) => {
-        impl<E: ErReportError<$kind>> ErSavedError<$kind> for E {
-            type Error = E;
-
-            #[track_caller]
-            fn into_saved_tree(self, saved: ErSavedList) -> ErTree<E> {
-                let mut tree = ErTree::from_top(self);
-                tree.saved = saved;
-                tree
-            }
-        }
-
-        impl<T, E: ErSavedError<$kind>> ErPresentationExt<$presentation>
-            for Result<T, ErErrorWithSaved<E>>
-        {
-            type Ok = T;
-            type Err = E::Error;
-
-            #[track_caller]
-            fn er_tree(self) -> ErResult<T, E::Error> {
-                match self {
-                    Ok(value) => Ok(value),
-                    Err(ErErrorWithSaved { value, saved }) => Err(value.into_saved_tree(saved)),
-                }
-            }
-        }
-    };
-}
-save_plain_error!((), ErWithSaves);
-save_plain_error!(ErBoxedInput, (ErWithSaves, ErBoxedInput));
-impl<E: ErReportError<Input>, R: ErReportText, Input> ErSavedError<ErWithReport<Input>> for (E, R) {
-    type Error = E;
-
-    #[track_caller]
-    fn into_saved_tree(self, saved: ErSavedList) -> ErTree<E> {
-        report_pair_tree((self.0, self.1.into_er_report_string()), saved)
-    }
-}
-impl<E> ErSavedError<ErSavedTree> for ErTree<E> {
-    type Error = E;
-
-    fn into_saved_tree(mut self, mut saved: ErSavedList) -> Self {
-        self.saved.append(&mut saved);
+    fn save_failure(mut self, save: Option<ErSaved>) -> Self::Output {
+        push_save(&mut self.tree_mut().sub, save);
         self
     }
 }
-impl ErSavedError<ErSavedTree> for crate::ErTestFailure {
-    type Error = crate::ErTestError;
 
-    fn into_saved_tree(self, saved: ErSavedList) -> ErTree<Self::Error> {
-        self.into_er_tree().into_saved_tree(saved)
+impl<E: ErReportError<ErBoxedInput>> ErSaveFailure<ErBoxedInput> for E {
+    type Output = ErTree<E>;
+
+    fn save_failure(self, save: Option<ErSaved>) -> Self::Output {
+        let mut tree = ErTree::from_top(self);
+        push_save(&mut tree.sub, save);
+        tree
     }
 }
-impl<E: ErSavedError<ErSavedTree>> ErSavedError<ErSavedTree> for Box<E> {
-    type Error = E::Error;
 
-    fn into_saved_tree(self, saved: ErSavedList) -> ErTree<Self::Error> {
-        (*self).into_saved_tree(saved)
+impl ErSaveFailure<ErReady> for ErBranch {
+    type Output = Self;
+
+    fn save_failure(mut self, save: Option<ErSaved>) -> Self {
+        push_save(&mut self.sub, save);
+        self
     }
 }
-impl<E: ErSavedError<ErSavedTree>> IntoErTree for ErErrorWithSaved<E> {
-    type Error = E::Error;
 
-    fn into_er_tree(self) -> ErTree<Self::Error> {
-        self.into_tree()
+impl<E: Error> ErSaveFailure<ErReady> for E {
+    type Output = ErTree<E>;
+
+    fn save_failure(self, save: Option<ErSaved>) -> Self::Output {
+        let mut tree = ErTree::from_top(self);
+        push_save(&mut tree.sub, save);
+        tree
     }
 }
-impl<E: ErSavedError<Kind>, Kind> ErSavedError<Kind> for ErErrorWithSaved<E> {
-    type Error = E::Error;
 
-    fn into_saved_tree(self, mut saved: ErSavedList) -> ErTree<Self::Error> {
-        let Self {
-            value,
-            saved: mut previous,
-        } = self;
-        previous.append(&mut saved);
-        value.into_saved_tree(previous)
+impl<E: ErSavedPayload<Kind>, Kind> ErSaveFailure<(ErWithSaves, Kind)> for E {
+    type Output = ErSavedResult<E>;
+
+    fn save_failure(self, save: Option<ErSaved>) -> Self::Output {
+        ErSavedResult {
+            value: self,
+            saved: save.into_iter().collect(),
+        }
     }
 }
-impl<W: IntoErTree> From<ErErrorWithSaved<W>> for ErTree<W::Error> {
-    fn from(error: ErErrorWithSaved<W>) -> Self {
-        let ErErrorWithSaved { value, saved } = error;
-        value.into_er_tree().into_saved_tree(saved)
+
+impl<E> ErSaveFailure<ErWithSaves> for ErSavedResult<E> {
+    type Output = Self;
+
+    fn save_failure(mut self, save: Option<ErSaved>) -> Self {
+        self.saved.extend(save);
+        self
+    }
+}
+
+/// A failed Result that already owns a tree. A Wrap with std_error also has the plain Error path.
+#[doc(hidden)]
+pub trait ErOwnedFailure: IntoErTree {
+    fn tree_mut(&mut self) -> &mut ErTree<Self::Error>;
+}
+
+impl<E> ErOwnedFailure for ErTree<E> {
+    fn tree_mut(&mut self) -> &mut ErTree<E> {
+        self
+    }
+}
+impl ErOwnedFailure for ErTestFailure {
+    fn tree_mut(&mut self) -> &mut ErTree<Self::Error> {
+        &mut self.tree
+    }
+}
+impl<E: ErOwnedFailure> ErOwnedFailure for Box<E> {
+    fn tree_mut(&mut self) -> &mut ErTree<Self::Error> {
+        (**self).tree_mut()
+    }
+}
+
+impl<P> ErSavedResult<P> {
+    #[track_caller]
+    pub fn into_tree<E>(self) -> ErTree<E>
+    where
+        P: ErSavedPayload<ErWithReport, Value = (E, Option<String>)>,
+    {
+        let (pair, saved) = self.into_saved_payload();
+        report_pair_tree(pair, saved)
+    }
+
+    #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
+    #[track_caller]
+    pub fn er_share<E>(self) -> ErSharedTree<E>
+    where
+        P: ErSavedPayload<ErWithReport, Value = (E, Option<String>)>,
+    {
+        self.into_tree().er_share()
     }
 }
 impl ErReportText for String {
     fn er_report_str(&self) -> Option<&str> {
-        Some(self)
+        (!self.trim_start().is_empty()).then_some(self)
     }
 
     fn into_er_report_string(self) -> Option<String> {
-        Some(self)
+        self.er_report_str().is_some().then_some(self)
     }
 }
 impl ErReportText for Option<String> {
     fn er_report_str(&self) -> Option<&str> {
-        self.as_deref()
+        self.as_ref()?.er_report_str()
     }
 
     fn into_er_report_string(self) -> Option<String> {
-        self
+        self?.into_er_report_string()
     }
 }
 
 /// Panics with the report as it is, a String's own Debug would quote it.
-pub(crate) struct ReportText(pub String);
+pub struct ReportText(pub String);
 impl fmt::Debug for ReportText {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
@@ -547,8 +419,8 @@ impl fmt::Debug for ReportText {
 
 /// A library's error with its report next to it, like `Result<T, (StartError, String)>`.
 /// `.er()` puts the error in the tree and saves the report under the error's type, like `audio::StartError`.
-/// An `Option<String>` report that's `None` just saves nothing.
-impl<E: Error + Into<ErBoxError> + 'static, R: ErReportText> IntoErPart<ErWithReport> for (E, R) {
+/// An empty report, or a `None` one, saves nothing.
+impl<E: Error + Into<ErBoxError> + 'static, R: ErReportText> IntoErBranch<ErWithReport> for (E, R) {
     type Error = E;
 
     fn er_error(&self) -> &E {
@@ -556,18 +428,17 @@ impl<E: Error + Into<ErBoxError> + 'static, R: ErReportText> IntoErPart<ErWithRe
     }
 
     #[track_caller]
-    fn into_er_part(self) -> ErPart {
-        part_with_report(
+    fn into_er_branch(self) -> ErBranch {
+        branch_with_report(
             self.0.into(),
             type_name::<E>(),
             self.1.into_er_report_string(),
         )
     }
 }
-// A Box<dyn Error> can go in the tree even though the box itself doesn't implement Error.
 macro_rules! boxed_report {
     ($error:ty) => {
-        impl<R: ErReportText> IntoErPart<ErWithReport<$error>> for ($error, R) {
+        impl<R: ErReportText> IntoErBranch<ErWithReport<$error>> for ($error, R) {
             type Error = $error;
 
             fn er_error(&self) -> &Self::Error {
@@ -575,8 +446,8 @@ macro_rules! boxed_report {
             }
 
             #[track_caller]
-            fn into_er_part(self) -> ErPart {
-                part_with_report(
+            fn into_er_branch(self) -> ErBranch {
+                branch_with_report(
                     self.0,
                     type_name::<$error>(),
                     self.1.into_er_report_string(),
@@ -594,31 +465,15 @@ boxed_report!(Box<dyn Error + Send>);
 boxed_report!(Box<dyn Error + Sync>);
 
 #[track_caller]
-fn part_with_report(error: ErBoxError, title: &'static str, report: Option<String>) -> ErPart {
-    ErPart {
-        saved: saved_report_list(title, report),
-        ..error.into_er_part()
-    }
+fn branch_with_report(error: ErBoxError, title: &'static str, report: Option<String>) -> ErBranch {
+    let mut branch = error.into_er_branch();
+    push_save(
+        &mut branch.sub,
+        report.map(|text| saved_report(title, text)),
+    );
+    branch
 }
-impl<E: IntoErPart<Input>, Input, Mode> ErErrorContextExt<Mode, Input> for ErErrorWithSaved<E> {}
-impl<E: IntoErPart<Input>, Input> ErErrorExt<Input> for ErErrorWithSaved<E> {}
-impl<E> ErErrorWithSaved<E> {
-    /// Build the new top from fields taken from the saved error, or from the top of a saved tree.
-    ///
-    /// `ErErrorExt` and `IntoErTree` both offer this for a saved tree, this one picks for you.
-    #[track_caller]
-    pub fn er_with<A, Input, Mode>(
-        self,
-        fields: impl ErWithFields<<Self as IntoErPart<Input>>::Error, A, Mode>,
-    ) -> ErTree<A>
-    where
-        Self: ErErrorExt<Input>,
-        A: Error + 'static,
-    {
-        ErErrorExt::er_with(self, fields)
-    }
-}
-
+impl<E: IntoErBranch<Input>, Input> ErErrorExt<Input> for ErSavedResult<E> {}
 /// So a library's `(Error, String)` prints and unwraps like an er result, `start().er_unwrap()`.
 impl<E: ErReportError<Input>, R: ErReportText, Input> IntoErSnapshot<Input> for (E, R) {
     fn into_er_snapshot(self) -> ErSnapshot {
@@ -632,6 +487,11 @@ impl<E: ErReportError<Input>, R: ErReportText, Input> IntoErSnapshot<Input> for 
     fn into_er_report_text(self) -> String {
         let (error, report) = self;
         pair_report(&error, report.into_er_report_string())
+    }
+
+    fn into_er_report_with_saved(self, saved: &[&[ErSaved]]) -> String {
+        let (error, report) = self;
+        pair_report_with_saved(error.as_error(), report.into_er_report_string(), saved)
     }
 }
 
@@ -651,38 +511,46 @@ impl<E: ErReportError<Input>, R: ErReportText, Input> IntoErSnapshot<Input> for 
             None => report_string(self.0.as_error()),
         }
     }
+
+    fn into_er_report_with_saved(self, saved: &[&[ErSaved]]) -> String {
+        pair_report_with_saved(
+            self.0.as_error(),
+            self.1.er_report_str().map(str::to_owned),
+            saved,
+        )
+    }
 }
 
 #[doc(hidden)]
 pub trait ErSavedPayload<Kind> {
     type Value;
 
-    fn into_saved_payload(self) -> (Self::Value, ErSavedList);
+    fn into_saved_payload(self) -> (Self::Value, Vec<ErSaved>);
 }
 impl<E, R: ErReportText> ErSavedPayload<ErWithReport> for (E, R) {
     type Value = (E, Option<String>);
 
-    fn into_saved_payload(self) -> (Self::Value, ErSavedList) {
+    fn into_saved_payload(self) -> (Self::Value, Vec<ErSaved>) {
         let (error, report) = self;
-        (
-            (error, report.into_er_report_string()),
-            ErSavedList::default(),
-        )
+        ((error, report.into_er_report_string()), Vec::new())
     }
 }
-impl<P: ErSavedPayload<Kind>, Kind> ErSavedPayload<Kind> for ErErrorWithSaved<P> {
-    type Value = P::Value;
-
-    fn into_saved_payload(self) -> (Self::Value, ErSavedList) {
+impl<P> ErSavedResult<P> {
+    fn into_saved_payload<Kind>(self) -> (P::Value, Vec<ErSaved>)
+    where
+        P: ErSavedPayload<Kind>,
+    {
         let (value, mut saved) = self.value.into_saved_payload();
-        let mut extra = self.saved;
-        saved.append(&mut extra);
+        if saved.is_empty() {
+            return (value, self.saved);
+        }
+        saved.extend(self.saved);
 
         (value, saved)
     }
 }
 
-impl<T, P, E> ErPresentationExt<ErWithReport> for Result<T, ErErrorWithSaved<P>>
+impl<T, P, E> ErPresentationExt<ErWithReport> for Result<T, ErSavedResult<P>>
 where
     P: ErSavedPayload<ErWithReport, Value = (E, Option<String>)>,
 {
@@ -714,7 +582,7 @@ where
         self.map_err(|error| {
             let ((error, report), saved) = error.into_saved_payload();
             let snapshot = pair_snapshot(error.as_error(), type_name::<E>(), report);
-            snapshot_with_saved(snapshot, &saved)
+            snapshot_with_owned_saved(snapshot, saved)
         })
     }
 
@@ -725,59 +593,79 @@ where
     {
         self.map_err(|error| {
             let ((error, report), saved) = error.into_saved_payload();
-            let report = pair_report(&error, report);
-            into((error, append_saved_report(report, &saved)))
+            let report = pair_report_with_saved(error.as_error(), report, &[&saved]);
+            into((error, report))
         })
     }
 }
-// A snapshot, or something holding one, keeps printing through any number of `.er_save()` calls.
+impl ErSaveFailure<ErSavedSnapshot> for ErSnapshot {
+    type Output = Self;
+
+    fn save_failure(mut self, save: Option<ErSaved>) -> Self {
+        if let Some(saved) = save {
+            self.push_save(TraceCache::default().capture_owned(saved));
+        }
+        self
+    }
+}
+impl ErSaveFailure<ErSavedSnapshot> for Box<ErSnapshot> {
+    type Output = ErSnapshot;
+
+    fn save_failure(self, save: Option<ErSaved>) -> ErSnapshot {
+        (*self).save_failure(save)
+    }
+}
+
 macro_rules! saved_snapshot {
     ($($holder:ty),+) => {
         $(
             impl ErSavedPayload<ErSavedSnapshot> for $holder {
                 type Value = Self;
 
-                fn into_saved_payload(self) -> (Self, ErSavedList) {
-                    (self, ErSavedList::default())
+                fn into_saved_payload(self) -> (Self, Vec<ErSaved>) {
+                    (self, Vec::new())
                 }
             }
         )+
     };
 }
-saved_snapshot!(
-    ErSnapshot,
-    &ErSnapshot,
-    &mut ErSnapshot,
-    Box<ErSnapshot>,
-    Rc<ErSnapshot>
-);
+saved_snapshot!(&ErSnapshot, &mut ErSnapshot, Rc<ErSnapshot>);
 #[cfg(target_has_atomic = "ptr")]
 saved_snapshot!(Arc<ErSnapshot>);
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 saved_snapshot!(ErShared<ErSnapshot>);
 
-impl<P, Input> IntoErSnapshot<(ErSavedSnapshot, Input)> for ErErrorWithSaved<P>
+impl<E, R: ErReportText> ErSavedPayload<ErSavedSnapshot> for &(E, R) {
+    type Value = Self;
+
+    fn into_saved_payload(self) -> (Self, Vec<ErSaved>) {
+        (self, Vec::new())
+    }
+}
+
+impl<P, Input> IntoErSnapshot<(ErSavedSnapshot, Input)> for ErSavedResult<P>
 where
     P: ErSavedPayload<ErSavedSnapshot>,
     P::Value: IntoErSnapshot<Input>,
 {
     fn into_er_snapshot(self) -> ErSnapshot {
         let (value, saved) = self.into_saved_payload();
-        snapshot_with_saved(value.into_er_snapshot(), &saved)
+        snapshot_with_owned_saved(value.into_er_snapshot(), saved)
     }
 
     fn into_er_report_text(self) -> String {
         let (value, saved) = self.into_saved_payload();
-        value.into_er_report_with_saved(saved)
+        value.into_er_report_with_saved(&[&saved])
     }
 
-    fn into_er_report_with_saved(self, mut extra: ErSavedList) -> String {
-        let (value, mut saved) = self.into_saved_payload();
-        saved.append(&mut extra);
-        value.into_er_report_with_saved(saved)
+    fn into_er_report_with_saved(self, extra: &[&[ErSaved]]) -> String {
+        let (value, saved) = self.into_saved_payload();
+        with_prepended_slice(&saved, extra, |slices| {
+            value.into_er_report_with_saved(slices)
+        })
     }
 }
-impl<'a, E, Input> IntoErSnapshot<Input> for &'a ErErrorWithSaved<E>
+impl<'a, E, Input> IntoErSnapshot<Input> for &'a ErSavedResult<E>
 where
     &'a E: IntoErSnapshot<Input>,
 {
@@ -786,17 +674,17 @@ where
     }
 
     fn into_er_report_text(self) -> String {
-        self.into_er_report_with_saved(ErSavedList::default())
+        (&self.value).into_er_report_with_saved(&[&self.saved])
     }
 
-    fn into_er_report_with_saved(self, mut extra: ErSavedList) -> String {
-        let mut saved = self.saved.clone();
-        saved.append(&mut extra);
-        (&self.value).into_er_report_with_saved(saved)
+    fn into_er_report_with_saved(self, extra: &[&[ErSaved]]) -> String {
+        with_prepended_slice(&self.saved, extra, |slices| {
+            (&self.value).into_er_report_with_saved(slices)
+        })
     }
 }
 
-impl<P, E, Input> IntoErSnapshot<(ErSavedTree, Input)> for ErErrorWithSaved<P>
+impl<P, E, Input> IntoErSnapshot<(ErSavedTree, Input)> for ErSavedResult<P>
 where
     P: ErSavedPayload<ErSavedTree>,
     P::Value: Deref<Target = ErTree<E>>,
@@ -804,18 +692,17 @@ where
 {
     fn into_er_snapshot(self) -> ErSnapshot {
         let (tree, saved) = self.into_saved_payload();
-        snapshot_with_saved(tree.er_snapshot(), &saved)
+        snapshot_with_owned_saved(tree.er_snapshot(), saved)
     }
 
     fn into_er_report_text(self) -> String {
         let (tree, saved) = self.into_saved_payload();
-        report_with_saved(&tree, saved)
+        report_with_saved(&tree, &[&saved])
     }
 
-    fn into_er_report_with_saved(self, mut extra: ErSavedList) -> String {
-        let (tree, mut saved) = self.into_saved_payload();
-        saved.append(&mut extra);
-        report_with_saved(&tree, saved)
+    fn into_er_report_with_saved(self, extra: &[&[ErSaved]]) -> String {
+        let (tree, saved) = self.into_saved_payload();
+        with_prepended_slice(&saved, extra, |slices| report_with_saved(&tree, slices))
     }
 }
 macro_rules! saved_tree_view {
@@ -823,8 +710,8 @@ macro_rules! saved_tree_view {
         impl<E> ErSavedPayload<ErSavedTree> for $tree {
             type Value = Self;
 
-            fn into_saved_payload(self) -> (Self, ErSavedList) {
-                (self, ErSavedList::default())
+            fn into_saved_payload(self) -> (Self, Vec<ErSaved>) {
+                (self, Vec::new())
             }
         }
 
@@ -832,26 +719,24 @@ macro_rules! saved_tree_view {
     };
     ($tree:ty) => {
         impl<E: ErReportError<Input>, Input> IntoErSnapshot<(ErSavedTree, Input)>
-            for &ErErrorWithSaved<$tree>
+            for &ErSavedResult<$tree>
         {
             fn into_er_snapshot(self) -> ErSnapshot {
                 snapshot_with_saved(self.value.er_snapshot(), &self.saved)
             }
 
             fn into_er_report_text(self) -> String {
-                report_with_saved(&self.value, self.saved.clone())
+                report_with_saved(&self.value, &[&self.saved])
             }
 
-            fn into_er_report_with_saved(self, mut extra: ErSavedList) -> String {
-                let mut saved = self.saved.clone();
-                saved.append(&mut extra);
-                report_with_saved(&self.value, saved)
+            fn into_er_report_with_saved(self, extra: &[&[ErSaved]]) -> String {
+                with_prepended_slice(&self.saved, extra, |slices| {
+                    report_with_saved(&self.value, slices)
+                })
             }
         }
     };
 }
-saved_tree_view!(ErTree<E>);
-saved_tree_view!(Box<ErTree<E>>);
 saved_tree_view!(with_payload &ErTree<E>);
 saved_tree_view!(with_payload &mut ErTree<E>);
 saved_tree_view!(with_payload Rc<ErTree<E>>);
@@ -866,31 +751,62 @@ macro_rules! saved_tree_ref {
         impl<'a, E> ErSavedPayload<ErSavedTree> for &'a $holder {
             type Value = &'a ErTree<E>;
 
-            fn into_saved_payload(self) -> (Self::Value, ErSavedList) {
-                (&**self, ErSavedList::default())
+            fn into_saved_payload(self) -> (Self::Value, Vec<ErSaved>) {
+                (&**self, Vec::new())
             }
         }
 
         saved_tree_view!(&$holder);
     };
 }
+saved_tree_ref!(Box<ErTree<E>>);
 saved_tree_ref!(Rc<ErTree<E>>);
 #[cfg(target_has_atomic = "ptr")]
 saved_tree_ref!(Arc<ErTree<E>>);
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 saved_tree_ref!(ErSharedTree<E>);
 
+fn with_prepended_slice<'a, R>(
+    first: &'a [ErSaved],
+    rest: &[&'a [ErSaved]],
+    run: impl FnOnce(&[&'a [ErSaved]]) -> R,
+) -> R {
+    match rest {
+        [] => run(&[first]),
+        [second] => run(&[first, second]),
+        _ => {
+            let mut slices = Vec::with_capacity(rest.len() + 1);
+            slices.push(first);
+            slices.extend_from_slice(rest);
+            run(&slices)
+        }
+    }
+}
+
 fn report_with_saved<E: ErReportError<Input>, Input>(
     tree: &ErTree<E>,
-    extra: ErSavedList,
+    extra: &[&[ErSaved]],
 ) -> String {
     let mut report = tree.internal_report();
-    report.extra = &extra;
+    report.extra = extra;
     report.render_string()
 }
 
 fn snapshot_with_saved(mut snapshot: ErSnapshot, saved: &[ErSaved]) -> ErSnapshot {
-    snapshot.saved.extend(snapshot_saved(saved));
+    let mut traces = TraceCache::default();
+    for item in saved {
+        snapshot.push_save(traces.capture(item));
+    }
+
+    snapshot
+}
+
+fn snapshot_with_owned_saved(mut snapshot: ErSnapshot, saved: Vec<ErSaved>) -> ErSnapshot {
+    let mut traces = TraceCache::default();
+    for item in saved {
+        snapshot.push_save(traces.capture_owned(item));
+    }
+
     snapshot
 }
 
@@ -898,16 +814,37 @@ fn pair_report<E: ErReportError<Input>, Input>(error: &E, report: Option<String>
     report.unwrap_or_else(|| report_string(error.as_error()))
 }
 
-pub fn append_saved_report(mut report: String, saved: &[ErSaved]) -> String {
-    if saved.is_empty() {
+fn pair_report_with_saved(
+    error: &(dyn Error + 'static),
+    report: Option<String>,
+    saved: &[&[ErSaved]],
+) -> String {
+    if let Some(report) = report {
+        return append_saved_slices(report, saved);
+    }
+
+    InternalReport {
+        top: error,
+        sub: &[],
+        extra: saved,
+        src_location: None,
+    }
+    .render_string()
+}
+
+pub fn append_saved_slices(mut report: String, saved: &[&[ErSaved]]) -> String {
+    if saved.iter().all(|slice| slice.is_empty()) {
         return report;
     }
 
-    // A library's report can end with a line break or be empty, the saved sections bring their own spacing.
     let end = report.trim_end_matches(['\n', '\r']).len();
     report.truncate(end);
 
-    if write_saved_parts(&mut report, saved, &[]).is_err() {
+    let failed = saved
+        .iter()
+        .try_for_each(|slice| write_saved_parts(&mut report, slice, &[]))
+        .is_err();
+    if failed {
         report.clear();
         report.push_str("ER_FMT_FAILED");
     } else if end == 0 {
@@ -924,35 +861,33 @@ fn saved_report(title: &'static str, report: String) -> ErSaved {
     }
 }
 
-fn saved_report_list(title: &'static str, report: Option<String>) -> ErSavedList {
-    let entries = report.map(|report| Shared::new(alloc::vec![saved_report(title, report)]));
-    ErSavedList(entries)
-}
-
 fn pair_snapshot(
     error: &(dyn Error + 'static),
     title: &'static str,
     report: Option<String>,
 ) -> ErSnapshot {
-    let mut snapshot = ErSnapshot::from(ErEntries::new(error, &[], None));
+    let mut snapshot = ErSnapshot::capture(error, &[], None);
 
     if let Some(report) = report {
-        snapshot.saved = alloc::vec![saved_report(title, report)];
+        snapshot.push_save(saved_report(title, report));
     }
 
     snapshot
 }
 
 #[track_caller]
-fn report_pair_tree<E>((top, report): (E, Option<String>), mut saved: ErSavedList) -> ErTree<E> {
-    let mut tree = ErTree::from_top(top);
-    tree.saved = saved_report_list(type_name::<E>(), report);
-    tree.saved.append(&mut saved);
+fn report_pair_tree<E>((value, report): (E, Option<String>), extra: Vec<ErSaved>) -> ErTree<E> {
+    let mut tree = ErTree::from_top(value);
+    push_save(
+        &mut tree.sub,
+        report.map(|text| saved_report(type_name::<E>(), text)),
+    );
+    append_saves(&mut tree.sub, extra);
     tree
 }
 
 impl<E, R, Input> ErErrorExt<ErWithReport<Input>> for (E, R) where
-    Self: IntoErPart<ErWithReport<Input>>
+    Self: IntoErBranch<ErWithReport<Input>>
 {
 }
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
@@ -961,7 +896,7 @@ impl<E: ErReportError<Input>, R: ErReportText, Input> ErShareReportExt<Input> fo
 
     #[track_caller]
     fn er_share(self) -> Self::Shared {
-        ErErrorWithSaved::new(self).er_share()
+        report_pair_tree((self.0, self.1.into_er_report_string()), Vec::new()).er_share()
     }
 }
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
@@ -979,11 +914,7 @@ where
         }
     }
 }
-impl<E, R, Input, Mode> ErErrorContextExt<Mode, ErWithReport<Input>> for (E, R) where
-    Self: IntoErPart<ErWithReport<Input>>
-{
-}
-impl<E: IntoErPart<Input>, Input> IntoErPart<Input> for ErErrorWithSaved<E> {
+impl<E: IntoErBranch<Input>, Input> IntoErBranch<Input> for ErSavedResult<E> {
     type Error = E::Error;
 
     fn er_error(&self) -> &E::Error {
@@ -991,344 +922,237 @@ impl<E: IntoErPart<Input>, Input> IntoErPart<Input> for ErErrorWithSaved<E> {
     }
 
     #[track_caller]
-    fn into_er_part(self) -> ErPart {
-        let ErErrorWithSaved { value, mut saved } = self;
-        let mut part = value.into_er_part();
-        part.saved.append(&mut saved);
-        part
+    fn into_er_branch(self) -> ErBranch {
+        let ErSavedResult { value, saved } = self;
+        let mut branch = value.into_er_branch();
+        saved::append_saves(&mut branch.sub, saved);
+        branch
     }
 }
 
 impl<E: Error> ErSaveExt<ErReady> for E {
-    type Value = E;
+    type Output = ErTree<E>;
 
-    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErErrorWithSaved<E> {
-        ErErrorWithSaved::new(self).saving(title, saved)
+    #[track_caller]
+    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErTree<E> {
+        ErTree::from_top(self).er_save(title, saved)
     }
 }
 impl<E: ErReportError<ErBoxedInput>> ErSaveExt<ErBoxedInput> for E {
-    type Value = E;
+    type Output = ErTree<E>;
 
-    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErErrorWithSaved<E> {
-        ErErrorWithSaved::new(self).saving(title, saved)
+    #[track_caller]
+    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErTree<E> {
+        ErTree::from_top(self).er_save(title, saved)
     }
 }
-impl<E> ErSaveExt for ErErrorWithSaved<E> {
-    type Value = E;
 
-    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> Self {
-        self.saving(title, saved)
-    }
-}
-impl ErSaveExt for () {
-    type Value = ();
-
-    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErErrorWithSaved<()> {
-        ErErrorWithSaved::new(self).saving(title, saved)
-    }
-}
-impl<A> ErSaveExt for (A,) {
-    type Value = A;
-
-    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErErrorWithSaved<A> {
-        ErErrorWithSaved::new(self.0).saving(title, saved)
-    }
-}
-macro_rules! save_fields {
-    ($($name:ident),+) => {
-        impl<$($name),+> ErSaveExt for ($($name),+) {
-            type Value = Self;
-
-            fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErErrorWithSaved<Self> {
-                ErErrorWithSaved::new(self).saving(title, saved)
-            }
-        }
-    };
-}
-save_fields!(A, B);
-save_fields!(A, B, C);
-save_fields!(A, B, C, D);
-save_fields!(A, B, C, D, F);
-save_fields!(A, B, C, D, F, G);
-save_fields!(A, B, C, D, F, G, H);
-save_fields!(A, B, C, D, F, G, H, I);
-save_fields!(A, B, C, D, F, G, H, I, J);
-save_fields!(A, B, C, D, F, G, H, I, J, K);
-save_fields!(A, B, C, D, F, G, H, I, J, K, L);
-save_fields!(A, B, C, D, F, G, H, I, J, K, L, M);
-
-/// Each saved report below the tree under its title, skipping ones already printed.
-/// `extra` continues the same list, so a tree's reports and the ones saved on its Result print together
-/// without copying either.
+/// Put attachments after an opaque report or snapshot that has no owning entries.
 pub fn write_saved_parts<W: fmt::Write + ?Sized>(
     writer: &mut W,
     saved: &[ErSaved],
     extra: &[ErSaved],
 ) -> fmt::Result {
-    if extra.is_empty() {
-        return write_saved(writer, saved);
-    }
-    if saved.is_empty() {
-        return write_saved(writer, extra);
-    }
-
-    let all: Vec<&ErSaved> = saved.iter().chain(extra).collect();
-    write_saved(writer, &all)
-}
-
-fn write_saved<W: fmt::Write + ?Sized, T: Borrow<ErSaved>>(
-    writer: &mut W,
-    saved: &[T],
-) -> fmt::Result {
-    #[cfg(feature = "stack_traces")]
-    if let Some(rendered) = trace_text(saved) {
-        return write_distinct_saved(writer, &rendered);
-    }
-
-    write_distinct_saved(writer, saved)
-}
-
-// Below this a plain scan beats building an index, and almost every report is below it.
-const SCAN_LIMIT: usize = 16;
-
-fn write_distinct_saved<W: fmt::Write + ?Sized, T: Borrow<ErSaved>>(
-    writer: &mut W,
-    saved: &[T],
-) -> fmt::Result {
-    if saved.len() <= SCAN_LIMIT {
-        for (index, entry) in saved.iter().enumerate() {
-            let entry = entry.borrow();
-            if saved[..index]
-                .iter()
-                .any(|earlier| earlier.borrow() == entry)
-            {
-                continue;
-            }
-
-            write!(writer, "\n\n{entry}")?;
-        }
-
-        return Ok(());
-    }
-
-    for (entry, repeated) in saved.iter().zip(repeated(saved)) {
-        if !repeated {
-            write!(writer, "\n\n{}", entry.borrow())?;
-        }
+    for saved in saved.iter().chain(extra) {
+        write!(writer, "\n\n{saved}")?;
     }
 
     Ok(())
 }
 
-/// Which entries equal one before them. A batch of thousands of reports would spend seconds comparing each one
-/// against all the earlier ones, so this groups them by a hash first and only compares inside a group.
-fn repeated<T: Borrow<ErSaved>>(saved: &[T]) -> Vec<bool> {
-    let mut order: Vec<_> = saved
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (saved_hash(entry.borrow()), index))
-        .collect();
-    order.sort_unstable();
-
-    let mut repeated = alloc::vec![false; saved.len()];
-    let mut start = 0;
-    while start < order.len() {
-        let hash = order[start].0;
-        let group = order[start..]
-            .iter()
-            .take_while(|(other, _)| *other == hash)
-            .count();
-        let group = &order[start..start + group];
-
-        for (position, &(_, index)) in group.iter().enumerate().skip(1) {
-            repeated[index] = group[..position].iter().any(|&(_, earlier)| {
-                !repeated[earlier] && saved[earlier].borrow() == saved[index].borrow()
-            });
-        }
-
-        start += group.len();
-    }
-
-    repeated
-}
-
-struct Fnv(u64);
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for byte in bytes {
-            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-}
-
-/// A trace is the same as another when it's the same capture. That stops working where one title holds a trace
-/// next to text or next to a different capture, which is a snapshot's text copy of a trace meeting a live one.
-/// Only the traces under such a title get turned into text to compare, `None` when there aren't any.
+/// A file in er's own source, judged from where this file was compiled.
 #[cfg(feature = "stack_traces")]
-fn trace_text<T: Borrow<ErSaved>>(saved: &[T]) -> Option<Vec<Cow<'_, ErSaved>>> {
-    #[derive(Default)]
-    struct Title {
-        text: bool,
-        capture: Option<*const Backtrace>,
-        captures_differ: bool,
+fn er_source(file: &str) -> bool {
+    let here = file!().replace('\\', "/");
+    let root = here.strip_suffix("impls/saved.rs").unwrap_or(&here);
+    let root = root.trim_start_matches("./");
+    let file = file.replace('\\', "/");
+
+    if root == "src/" {
+        let manifest = env!("CARGO_MANIFEST_DIR").replace('\\', "/");
+        return file
+            .strip_prefix(&manifest)
+            .is_some_and(|path| path.starts_with("/src/"));
     }
 
-    let has_trace = |entry: &T| match entry.borrow().kind {
-        ErSavedKind::StackTrace(_) => true,
-        ErSavedKind::Text(_) | ErSavedKind::Snapshot(_) => false,
-    };
-    if !saved.iter().any(has_trace) {
-        return None;
+    !root.is_empty()
+        && file
+            .match_indices(root)
+            .any(|(start, _)| start == 0 || file.as_bytes()[start - 1] == b'/')
+}
+
+#[cfg(feature = "stack_traces")]
+fn trace_file(at: &str) -> Option<&str> {
+    fn strip_number(path: &str) -> Option<&str> {
+        let (prefix, suffix) = path.rsplit_once(':')?;
+        (!suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())).then_some(prefix)
     }
 
-    let mut titles: HashMap<&str, Title> = HashMap::new();
-    for entry in saved {
-        let entry = entry.borrow();
+    let path = strip_number(at.strip_prefix("at ")?)?;
+    Some(strip_number(path).unwrap_or(path))
+}
 
-        match &entry.kind {
-            ErSavedKind::Text(_) => titles.entry(&entry.title).or_default().text = true,
-            ErSavedKind::StackTrace(trace) => {
-                let title = titles.entry(&entry.title).or_default();
-                let capture = Arc::as_ptr(trace);
+/// Short backtrace without er/capture frames or runtime frames below user code.
+#[cfg(feature = "stack_traces")]
+pub struct ShortTrace<'a>(pub &'a Backtrace);
+#[cfg(feature = "stack_traces")]
+impl fmt::Display for ShortTrace<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_short_trace(&self.0.to_string(), formatter)
+    }
+}
 
-                match title.capture {
-                    Some(first) => title.captures_differ |= first != capture,
-                    None => title.capture = Some(capture),
-                }
-            }
-            ErSavedKind::Snapshot(_) => {}
+#[cfg(feature = "stack_traces")]
+fn write_short_trace(text: &str, formatter: &mut impl fmt::Write) -> fmt::Result {
+    struct Symbol<'a> {
+        name: &'a str,
+        at: Vec<&'a str>,
+    }
+
+    let mut symbols: Vec<Symbol<'_>> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_start();
+        let numbered = line.split_once(": ").filter(|(index, _)| {
+            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+        });
+
+        if let Some((_, name)) = numbered {
+            symbols.push(Symbol {
+                name,
+                at: Vec::new(),
+            });
+        } else if let Some(last) = symbols.last_mut()
+            && line.starts_with("at ")
+        {
+            last.at.push(line);
+        } else if !symbols.is_empty() && !line.is_empty() {
+            symbols.push(Symbol {
+                name: line,
+                at: Vec::new(),
+            });
+        } else {
+            return formatter.write_str(text);
         }
     }
-    titles.retain(|_, title| title.capture.is_some() && (title.text || title.captures_differ));
-    if titles.is_empty() {
-        return None;
+
+    let runtime_start = symbols.iter().position(|symbol| {
+        symbol.name.starts_with("std::") && symbol.name.contains("::__rust_begin_short_backtrace")
+    });
+    let mut keep = alloc::vec![true; symbols.len()];
+    let mut caller_dropped = false;
+    let mut below_app = true;
+    for (index, symbol) in symbols.iter().enumerate().rev() {
+        let name = symbol.name;
+        let mut files = symbol.at.iter().filter_map(|at| trace_file(at)).peekable();
+        let resolved = files.peek().is_some();
+        let application = files.any(|file| !not_yours(file) && !er_source(file));
+
+        let app_trait_on_er = (name.starts_with("<er::") || name.starts_with("<er_unsync::"))
+            && name.split_once(" as ").is_some_and(|(_, trait_part)| {
+                !trait_part.starts_with("er::")
+                    && !trait_part.starts_with("er_unsync::")
+                    && !trait_part.starts_with("core::")
+                    && !trait_part.starts_with("alloc::")
+                    && !trait_part.starts_with("std::")
+            });
+        let er_frame = !app_trait_on_er
+            && (name.starts_with("er::")
+                || name.starts_with("<er::")
+                || name.starts_with("er_unsync::")
+                || name.starts_with("<er_unsync::")
+                || name.contains(" as er::")
+                || name.contains(" as er_unsync::")
+                || name.starts_with("std::backtrace::Backtrace::"));
+        let shim = name.starts_with("core::ops::function::")
+            || name.starts_with('<') && name.contains(" as core::ops::function::");
+        let runtime = name.starts_with("std::rt::")
+            || name.starts_with("std::sys::")
+            || name.starts_with("test::")
+            || name.starts_with("__rust_")
+            || matches!(
+                name,
+                "main" | "_start" | "__libc_start_main" | "start_thread" | "__clone"
+            )
+            || name == "<unknown>" && runtime_start.is_some_and(|start| start < index);
+
+        let trim_tail = below_app && (resolved || runtime || shim);
+        keep[index] = application || !(er_frame || shim && caller_dropped || trim_tail);
+        if keep[index] {
+            below_app = false;
+        }
+        caller_dropped = !keep[index];
     }
 
-    // One capture gets rendered once, whatever number of entries and titles point at it.
-    let mut texts: HashMap<*const Backtrace, String> = HashMap::new();
-    let mut seen = HashSet::new();
-    let mut rendered = Vec::with_capacity(saved.len());
-    for entry in saved {
-        let entry = entry.borrow();
-        let ErSavedKind::StackTrace(trace) = &entry.kind else {
-            rendered.push(Cow::Borrowed(entry));
+    if !keep.contains(&true) {
+        return formatter.write_str(text);
+    }
+
+    let kept = symbols.iter().zip(&keep).filter(|(_, keep)| **keep);
+    for (index, (symbol, _)) in kept.enumerate() {
+        if index > 0 {
+            formatter.write_str("\n")?;
+        }
+
+        write!(formatter, "{index:4}: {}", symbol.name)?;
+        for at in &symbol.at {
+            write!(formatter, "\n             {at}")?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "stack_traces"))]
+mod trace_tests {
+    use super::{String, Vec, er_source, trace_file, write_short_trace};
+
+    #[test]
+    fn windows_paths() {
+        assert_eq!(
+            trace_file(r"at C:\repo\src\main.rs:42"),
+            Some(r"C:\repo\src\main.rs")
+        );
+        assert_eq!(trace_file(r"at .\src\main.rs:42"), Some(r".\src\main.rs"));
+    }
+
+    #[test]
+    fn app_frames() {
+        assert!(!er_source("server/src/main.rs"));
+
+        let trace = "0: <er::types::ErTree<E> as myapp::Trait>::capture\n    at server/src/main.rs:42\n1: myapp::unresolved\n2: std::rt::lang_start";
+        let mut short = String::new();
+        write_short_trace(trace, &mut short).unwrap();
+
+        let names: Vec<_> = short
+            .lines()
+            .filter_map(|line| line.split_once(": ").map(|(_, name)| name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "<er::types::ErTree<E> as myapp::Trait>::capture",
+                "myapp::unresolved"
+            ]
+        );
+    }
+}
+
+// Saving the last retry on the next one can go on forever. Keep the older report as text
+// before printing or dropping the history needs one stack frame per retry.
+const SNAPSHOT_LEVELS: usize = 8;
+
+fn limit_snapshot_in_place(snapshot: &mut ErSnapshot, levels: usize) {
+    for row in &mut snapshot.rows {
+        let ErSnapshotRow::Saved { saved, .. } = row else {
             continue;
         };
-        if !titles.contains_key(entry.title.as_str()) {
-            rendered.push(Cow::Borrowed(entry));
+        let ErSavedKind::Snapshot(inner) = &mut saved.kind else {
             continue;
+        };
+
+        if levels == 0 {
+            saved.kind = ErSavedKind::Text(inner.er_report());
+        } else {
+            limit_snapshot_in_place(inner, levels - 1);
         }
-
-        let capture = Arc::as_ptr(trace);
-        if !seen.insert((entry.title.as_str(), capture)) {
-            continue;
-        }
-
-        let text = texts.entry(capture).or_insert_with(|| trace.to_string());
-        rendered.push(Cow::Owned(ErSaved {
-            title: entry.title.clone(),
-            kind: ErSavedKind::Text(text.clone()),
-        }));
     }
-
-    Some(rendered)
-}
-
-/// The saved reports a snapshot keeps, with stack traces as text.
-pub fn snapshot_saved(saved: &[ErSaved]) -> Vec<ErSaved> {
-    #[cfg(feature = "stack_traces")]
-    {
-        // Keep the first shared trace inline so its copies need no cache allocation.
-        let mut first_trace = None;
-        let mut other_traces = None;
-        let mut snapshot = Vec::with_capacity(saved.len());
-
-        for (index, entry) in saved.iter().enumerate() {
-            let ErSavedKind::StackTrace(trace) = &entry.kind else {
-                snapshot.push(snapshot_entry(entry));
-                continue;
-            };
-
-            let previous = if is_shared_capture(trace) {
-                let identity = Arc::as_ptr(trace);
-                match first_trace {
-                    Some((first, previous)) if first == identity => Some(previous),
-                    Some(_) => other_traces
-                        .get_or_insert_with(HashMap::new)
-                        .insert(identity, index),
-                    None => {
-                        first_trace = Some((identity, index));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let kind = match previous {
-                Some(previous) => snapshot[previous].kind.clone(),
-                None => ErSavedKind::Text(trace.to_string()),
-            };
-
-            snapshot.push(ErSaved {
-                title: entry.title.clone(),
-                kind,
-            });
-        }
-
-        snapshot
-    }
-
-    #[cfg(not(feature = "stack_traces"))]
-    {
-        saved.iter().map(snapshot_entry).collect()
-    }
-}
-
-/// A snapshot saved inside a saved snapshot gets kept as its text. Code that saves the previous failure on every
-/// new one would otherwise nest a level deeper each round, and printing, cloning or dropping that goes down
-/// one stack frame per level until it runs out.
-fn snapshot_entry(entry: &ErSaved) -> ErSaved {
-    let ErSavedKind::Snapshot(snapshot) = &entry.kind else {
-        return entry.clone();
-    };
-    let nested = |saved: &ErSaved| match saved.kind {
-        ErSavedKind::Snapshot(_) => true,
-        ErSavedKind::Text(_) => false,
-        #[cfg(feature = "stack_traces")]
-        ErSavedKind::StackTrace(_) => false,
-    };
-    if !snapshot.saved.iter().any(nested) {
-        return entry.clone();
-    }
-
-    let saved = snapshot
-        .saved
-        .iter()
-        .map(|saved| match &saved.kind {
-            ErSavedKind::Snapshot(inner) => ErSaved {
-                title: saved.title.clone(),
-                kind: ErSavedKind::Text(inner.er_report()),
-            },
-            ErSavedKind::Text(_) => saved.clone(),
-            #[cfg(feature = "stack_traces")]
-            ErSavedKind::StackTrace(_) => saved.clone(),
-        })
-        .collect();
-
-    ErSaved {
-        title: entry.title.clone(),
-        kind: ErSavedKind::Snapshot(ErSnapshot {
-            entries: snapshot.entries.clone(),
-            saved,
-        }),
-    }
-}
-
-#[cfg(feature = "stack_traces")]
-fn is_shared_capture(trace: &Arc<Backtrace>) -> bool {
-    trace.status() == BacktraceStatus::Captured && Arc::strong_count(trace) > 1
 }

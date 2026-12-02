@@ -70,7 +70,7 @@ mod bound_name {
     #[derive(Er)]
     pub struct BoundErr<T: __ErInput0> {
         pub message: String,
-        #[er(skip)]
+        #[er(fmt_skip)]
         pub marker: core::marker::PhantomData<T>,
     }
     #[test]
@@ -125,7 +125,7 @@ pub mod source_paths {
     pub trait Sized {}
 
     #[derive(er_macros::Er)]
-    #[er(format = "failed")]
+    #[er(fmt = "failed")]
     pub struct Failure {
         #[er(source)]
         pub cause: core::fmt::Error,

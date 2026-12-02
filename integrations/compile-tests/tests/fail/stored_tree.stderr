@@ -1,0 +1,12 @@
+error: use of deprecated function `_::_::er_tree_in_a_field`: errors go in the tree, not in a field. Put it below your error with `.er()`, use `.er_share()` when several errors need it
+ --> tests/fail/stored_tree.rs:8:9
+  |
+8 |     pub error: Box<ErTree<std::fmt::Error>>,
+  |         ^^^^^
+  |
+note: the lint level is defined here
+ --> tests/fail/stored_tree.rs:1:9
+  |
+1 | #![deny(warnings)]
+  |         ^^^^^^^^
+  = note: `#[deny(deprecated)]` implied by `#[deny(warnings)]`

@@ -14,15 +14,15 @@ help: use `let _ = ...` to ignore the resulting value
 16 |     let _ = tree.er_report();
    |     +++++++
 
-error: unused `ErEntries` that must be used
+error: unused `ErWalkTree` that must be used
   --> tests/fail/unused_values.rs:17:5
    |
-17 |     tree.er_entries();
-   |     ^^^^^^^^^^^^^^^^^
+17 |     tree.er_walk_tree();
+   |     ^^^^^^^^^^^^^^^^^^^
    |
 help: use `let _ = ...` to ignore the resulting value
    |
-17 |     let _ = tree.er_entries();
+17 |     let _ = tree.er_walk_tree();
    |     +++++++
 
 error: unused `er::ErTree` that must be used

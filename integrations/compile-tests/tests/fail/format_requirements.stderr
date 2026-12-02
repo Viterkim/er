@@ -3,7 +3,7 @@ error[E0277]: `NotDisplay` doesn't implement `std::fmt::Display`
   |
 6 | #[derive(Er)]
   |          -- in this macro invocation
-7 | #[er(format = "{value}")]
+7 | #[er(fmt = "{value}")]
 8 | pub struct DisplayField { pub value: NotDisplay }
   |                                      ^^^^^^^^^^ `NotDisplay` cannot be formatted with the default formatter
   |
@@ -19,7 +19,7 @@ error[E0308]: mismatched types
    |
 10 | #[derive(Er)]
    |          -- in this macro invocation
-11 | #[er(format = "{value:width$}")]
+11 | #[er(fmt = "{value:width$}")]
 12 | pub struct CountField { pub value: u8, pub width: String }
    |                                                   ^^^^^^
    |                                                   |
@@ -56,6 +56,6 @@ note: required for `GenericField<&str>` to implement `std::fmt::Display`
    |
 14 | #[derive(Er)]
    |          -- type parameter would need to implement `std::fmt::Display`
-15 | #[er(format = "{value:x}")]
+15 | #[er(fmt = "{value:x}")]
 16 | pub struct GenericField<T> { pub value: T }
    |            ^^^^^^^^^^^^^^^

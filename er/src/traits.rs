@@ -1,47 +1,51 @@
+use crate::ErSaved;
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 use crate::ErSharedTree;
 use crate::aggregate::ErAggregateItems;
 use crate::impls::result::{context, context_with, context_with_tree};
-use crate::impls::saved::ReportText;
+use crate::impls::saved::{ReportText, append_saved_slices};
 use crate::internal::{
     ErAllItem, ErInput, ErReportError, ErTreeContext, ErValFields, ErWithFields, er_make_cold,
 };
-use crate::{
-    ErErrorWithSaved, ErFindAll, ErPart, ErResult, ErSavedList, ErSnapshot, ErTree,
-    impls::tree::with_source,
-};
+use crate::{ErBranch, ErFindAll, ErResult, ErSnapshot, ErTree, impls::tree::with_source};
 use crate::{ErMake, ErSaveInput, ErSaveRef, ErTest};
 use alloc::string::String;
+use core::convert::identity;
 use core::error::Error;
+use core::fmt;
+use core::mem::needs_drop;
+use core::task::Poll;
 
 /// Add a new top error above an error or a tree.
 pub trait ErErrorContextExt<Mode, Input = ()>: ErInput<Input> + Sized {
-    /// Put your error above this one, keeping everything below it.
+    /// Wrap this error with your error on top, keeping everything below it.
+    #[inline]
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErTree<A>
     where
         A: Error + 'static,
     {
-        // The same split as `.er()` on a Result, this usually sits in a branch of a function that succeeds.
         if er_make_cold(&error) {
             context(error, self)
         } else {
-            with_source(error.er_make(), self)
+            let branch = self.into_er_input();
+            with_source(error.er_make(), branch)
         }
     }
 }
 
 /// Build context using the old error.
-pub trait ErErrorExt<Input = ()>: IntoErPart<Input> + Sized {
+pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
     /// Build the new top from this error. For an `(Error, String)` pair, the closure gets the error and the report is kept.
     ///
     /// `er_bail!(device.er_with(|err| err.code));`
+    #[inline]
     #[track_caller]
     fn er_with<A, Mode>(self, fields: impl ErWithFields<Self::Error, A, Mode>) -> ErTree<A>
     where
         A: Error + 'static,
     {
-        if core::mem::needs_drop::<A>() {
+        if needs_drop::<A>() {
             context_with(fields, self)
         } else {
             with_source(fields.er_with_fields(self.er_error()), self)
@@ -51,6 +55,18 @@ pub trait ErErrorExt<Input = ()>: IntoErPart<Input> + Sized {
 
 /// Print, save or share a plain error and its native sources.
 pub trait ErErrorPresentationExt<Input = ()> {
+    /// Make a tree at this call and add the failures below it.
+    #[track_caller]
+    fn er_add<Mode, Kind>(
+        self,
+        items: impl ErAggregateItems<Kind, Item: ErAllItem<Mode>>,
+    ) -> ErTree<Self>
+    where
+        Self: Sized,
+    {
+        ErTree::from_top(self).er_add(items)
+    }
+
     /// Share this error as an `ErSharedTree` so multiple places can keep it.
     #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
     #[track_caller]
@@ -68,7 +84,7 @@ pub trait ErErrorPresentationExt<Input = ()> {
         Self: 'static;
 
     /// Write the report straight to a buffer. The writer can return `fmt::Error` to stop early.
-    fn er_write_report(&self, writer: &mut (impl core::fmt::Write + ?Sized)) -> core::fmt::Result
+    fn er_write_report(&self, writer: &mut (impl fmt::Write + ?Sized)) -> fmt::Result
     where
         Self: 'static;
 
@@ -93,11 +109,46 @@ pub trait ErContextExt<Mode, Input = ()> {
     /// ```
     ///
     /// When your return type picks the error, you can skip `.er::<MyErr>(..)`.
-    /// Pass `Copy + Debug` inputs directly. Er converts them on failure, so a `&Path` can fill a `PathBuf`.
+    /// Pass `Copy` values directly (they only convert on failure, so `&Path` fills a `PathBuf`).
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<Self::Ok, A>
     where
         A: Error + 'static;
+}
+
+/// Add context to the error from a poll method or a fallible stream.
+pub trait ErPollExt<Mode, Input = ()> {
+    /// An `ErResult` for a single operation, or an `Option<ErResult<..>>` for a stream.
+    type Ready<A>;
+
+    /// Like [`Result::er`](ErContextExt::er). `Pending` passes through, and
+    /// `Ready(None)` still means the stream has ended.
+    ///
+    /// ```rust,ignore
+    /// socket.poll_write(cx, buf).er(peer)
+    /// packets.poll_next(cx).er(peer)
+    /// ```
+    #[track_caller]
+    fn er<A>(self, error: impl ErMake<A, Mode>) -> Poll<Self::Ready<A>>
+    where
+        A: Error + 'static;
+}
+
+/// Merge two layers of Result or Option into one, so a single context covers both.
+pub trait ErFlatExt<Input = ()> {
+    /// `Result<T, ErBranch>` for two Results, [`ErFlat<T>`](crate::ErFlat) when one layer is an Option.
+    type Flat;
+
+    /// Whichever layer failed goes under the error you add next. Each call flattens one layer, so three layers take two calls.
+    ///
+    /// ```rust,ignore
+    /// tokio::spawn(sync(peer)).await.er_flat().er((peer, "sync"))?;
+    /// db.get(id).await.er_flat().er((id, "load user"))?; // Result<Option<Row>, DbErr>
+    /// packets.next().await.er_flat().er(peer)?; // Option<Result<Packet, IoErr>>
+    /// timeout(limit, spawn(work)).await.er_flat().er_flat().er(peer)?;
+    /// ```
+    #[track_caller]
+    fn er_flat(self) -> Self::Flat;
 }
 
 /// Other ways to work with a Result's error.
@@ -108,6 +159,7 @@ pub trait ErResultExt<Input = ()> {
     /// Build the new top from the old error. On an ErResult, the closure gets its typed top.
     /// For an `(Error, String)` pair, the closure gets the error and Er saves the report.
     /// Return fields or the finished error.
+    #[inline]
     #[track_caller]
     fn er_with<A, Mode>(
         self,
@@ -120,8 +172,7 @@ pub trait ErResultExt<Input = ()> {
     {
         match self.er_result_input() {
             Ok(value) => Ok(value),
-            // Same split as `.er()`. Building a String here made every successful call twice as slow.
-            Err(source) if !core::mem::needs_drop::<A>() => {
+            Err(source) if !needs_drop::<A>() => {
                 let error = fields.er_with_fields(source.er_input_error());
                 Err(with_source(error, source))
             }
@@ -130,6 +181,7 @@ pub trait ErResultExt<Input = ()> {
     }
 
     /// Like `.er_with()`, but the closure gets the tree on an ErResult.
+    #[inline]
     #[track_caller]
     fn er_with_tree<A, Mode>(
         self,
@@ -142,7 +194,7 @@ pub trait ErResultExt<Input = ()> {
     {
         match self.er_result_input() {
             Ok(value) => Ok(value),
-            Err(source) if !core::mem::needs_drop::<A>() => {
+            Err(source) if !needs_drop::<A>() => {
                 let error = fields.er_with_fields(&source);
                 Err(with_source(error, source))
             }
@@ -168,6 +220,7 @@ pub trait ErValueExt {
     /// ```rust,ignore
     /// device_status().er_val(|v| v)?;
     /// ```
+    #[inline]
     #[track_caller]
     fn er_val<A, Mode>(self, fields: impl ErValFields<Self::Err, A, Mode>) -> ErResult<Self::Ok, A>
     where
@@ -176,9 +229,7 @@ pub trait ErValueExt {
     {
         match self.er_value_input() {
             Ok(value) => Ok(value),
-            // No cold split here, unlike `.er()`. This sits where a plain value becomes an error, and building it
-            // in a cold call measured slower on success and on failure.
-            Err(value) => Err(fields.er_val_fields(value).into_tree()),
+            Err(value) => Err(ErTree::from_top(fields.er_val_fields(value))),
         }
     }
 
@@ -247,7 +298,7 @@ pub trait ErPresentationExt<Kind = ()> {
         Self: Sized,
         Self::Err: ErReportError<Input>,
     {
-        self.er_split_with(core::convert::identity)
+        self.er_split_with(identity)
     }
 
     /// On Err, give the top error and its report to the closure. Leaves Ok alone.
@@ -266,7 +317,7 @@ pub trait ErPresentationExt<Kind = ()> {
         }
     }
 
-    /// Freeze the failed tree so you can clone it and put it below other errors. Leaves Ok alone.
+    /// Share the failed tree so you can clone it and attach it below other errors. Leaves Ok alone.
     #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
     #[track_caller]
     fn er_share(self) -> Result<Self::Ok, ErSharedTree<Self::Err>>
@@ -445,26 +496,28 @@ pub trait IntoErSnapshot<Input = ()> {
     }
 
     #[doc(hidden)]
-    fn into_er_report_with_saved(self, saved: ErSavedList) -> String
+    fn into_er_report_with_saved(self, saved: &[&[ErSaved]]) -> String
     where
         Self: Sized,
     {
-        crate::impls::saved::append_saved_report(self.into_er_report_text(), &saved)
+        append_saved_slices(self.into_er_report_text(), saved)
     }
 }
 
-/// Turn an Option or Result into ErTest. Existing test failures pass through.
+/// Turn an Option or Result into `ErTest`.
 pub trait ErTestExt<Input = ()> {
     type Ok;
 
-    /// None reports "Option was None" with this call's location.
-    /// `Err(())` reports a test failure at this call too.
+    /// None reports "Option was None" with this call's location, and `Err(())` reports a test failure here too.
+    /// Bare `?` passes an existing `ErTestFailure` through as-is; `.er_test()?` keeps both lines when calling a helper.
     #[track_caller]
     fn er_test(self) -> ErTest<Self::Ok>;
 }
 
-/// Turns an error or tree into a node and its metadata.
-pub trait IntoErPart<Input = ()> {
+/// Turns an error or tree into a branch.
+pub trait IntoErBranch<Input = ()> {
+    #[doc(hidden)]
+    const PLAIN: bool = false;
     type Error: ?Sized;
 
     /// Borrow the error, or the top if this is a tree.
@@ -472,7 +525,7 @@ pub trait IntoErPart<Input = ()> {
 
     /// Move the error and its saved reports into a subtree.
     #[track_caller]
-    fn into_er_part(self) -> ErPart;
+    fn into_er_branch(self) -> ErBranch;
 }
 
 /// Get the tree out of a tree or a Wrap.
@@ -480,7 +533,17 @@ pub trait IntoErTree {
     type Error;
 
     /// Take the tree out, keeping its errors and saved reports.
+    #[track_caller]
     fn into_er_tree(self) -> ErTree<Self::Error>;
+
+    /// Pull the tree out of a Wrap (needed for `std_error` wraps so `.er()` and `.er_find()` see what's inside).
+    #[track_caller]
+    fn er_tree(self) -> ErTree<Self::Error>
+    where
+        Self: Sized,
+    {
+        self.into_er_tree()
+    }
 
     /// Build the new top from fields taken from the old top.
     #[track_caller]
@@ -548,33 +611,39 @@ pub trait IntoErTree {
     }
 }
 
-/// Save a report on an error or on the fields you build it from.
-///
-/// A single field still goes in a tuple, `.er(|_| (path,).er_save(..))`.
+/// Save a report on a plain error, which makes it a tree.
 pub trait ErSaveExt<Mode = ()>: Sized {
-    type Value;
+    type Output;
 
     /// `er_bail!(SyncErr::server(code).er_save("server", report))`
+    #[track_caller]
+    fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> Self::Output;
+}
+
+/// Save a report on a failed Result.
+pub trait ErResultSaveExt<Mode = ()>: Sized {
+    type Output;
+    type Ok;
+    type Err;
+
+    /// Save text, a snapshot or a stack trace on the error. A closure, or a function like `Backtrace::force_capture`,
+    /// only runs when it failed.
     ///
-    /// `er_bail!((&path, "close database").er_save("server", report))`
+    /// `load(id).er(id).er_save("server", &response_report)?;`
+    #[track_caller]
     fn er_save(
         self,
         title: impl Into<String>,
         saved: impl ErSaveInput,
-    ) -> ErErrorWithSaved<Self::Value>;
-}
+    ) -> Result<Self::Ok, Self::Output>;
 
-/// Save a report borrowed from a failed Result.
-pub trait ErResultSaveExt: Sized {
-    type Ok;
-    type Err;
-
-    /// The closure gets the whole error from the Result.
+    /// The closure gets the error, for a report inside it.
     ///
-    /// `client.send(request).er_save("server", |err| &err.report).er(id)?;`
-    fn er_save<S: ErSaveRef + ?Sized>(
+    /// `client.send(request).er_save_with("server", |err| &err.report).er(id)?;`
+    #[track_caller]
+    fn er_save_with<S: ErSaveRef + ?Sized>(
         self,
         title: impl Into<String>,
         saved: impl FnOnce(&Self::Err) -> &S,
-    ) -> Result<Self::Ok, ErErrorWithSaved<Self::Err>>;
+    ) -> Result<Self::Ok, Self::Output>;
 }

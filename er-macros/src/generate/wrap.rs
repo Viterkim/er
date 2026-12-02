@@ -4,7 +4,7 @@ use crate::names::{binding, identifiers, shield_bindings};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::HashSet;
-use syn::fold::Fold as _;
+use syn::visit_mut::VisitMut as _;
 use syn::{DeriveInput, Generics, Ident, Path, Type, parse_quote};
 
 pub fn expand(
@@ -33,7 +33,8 @@ pub fn expand(
     let (_, type_generics, _) = input.generics.split_for_impl();
     let stored: Type = parse_quote!(#error #type_generics);
     let mut replace_self = ReplaceSelf { original: &stored };
-    let declaration = replace_self.fold_generics(input.generics.clone());
+    let mut declaration = input.generics.clone();
+    replace_self.visit_generics_mut(&mut declaration);
     let (impl_generics, type_generics, where_clause) = declaration.split_for_impl();
     let inner = quote!(#er_path::ErTree<#stored>);
 
@@ -51,56 +52,48 @@ pub fn expand(
         .push(parse_quote!(#stored: ::core::fmt::Display));
 
     // Don't shadow names from the user's bounds, including trait names.
-    let node_names = identifiers(quote!(#declaration #where_clause #stored #wrap #er_path));
-    let node_root = binding(&node_names, "__ErNodeRoot");
-    let mode = binding(&node_names, "__ErContextMode");
-    let new_top = binding(&node_names, "__ErNewTop");
-    let alloc = binding(&node_names, "__er_alloc");
-    let mut node_generics = declaration.clone();
-    node_generics.params.push(parse_quote!(#node_root));
-    // The runtime decides which errors can become stored nodes.
-    let predicates = &mut node_generics.make_where_clause().predicates;
+    let branch_names = identifiers(quote!(#declaration #where_clause #stored #wrap #er_path));
+    let branch_root = binding(&branch_names, "__ErBranchRoot");
+    let mode = binding(&branch_names, "__ErContextMode");
+    let new_top = binding(&branch_names, "__ErNewTop");
+    let alloc = binding(&branch_names, "__er_alloc");
+    let mut branch_generics = declaration.clone();
+    branch_generics.params.push(parse_quote!(#branch_root));
+    let predicates = &mut branch_generics.make_where_clause().predicates;
     predicates.push(parse_quote!(
-        #wrap #type_generics: #er_path::IntoErTree<Error = #node_root>
+        #wrap #type_generics: #er_path::IntoErTree<Error = #branch_root>
     ));
     predicates.push(parse_quote!(
-        #node_root: ::core::error::Error + ::core::convert::Into<#er_path::ErBoxError> + 'static
+        #branch_root: ::core::error::Error + ::core::convert::Into<#er_path::ErBoxError> + 'static
     ));
-    let (node_impl, _, node_where) = node_generics.split_for_impl();
+    let (branch_impl, _, branch_where) = branch_generics.split_for_impl();
 
-    let mut context_generics = node_generics.clone();
-    context_generics.params.push(parse_quote!(#mode));
-    let (context_impl, _, context_where) = context_generics.split_for_impl();
-
+    let item_kind = binding(&branch_names, "__ErItemKind");
     let conversion = if options.std_error {
         quote! {
             impl #root_impl ::core::error::Error for #wrap #type_generics #root_where {}
         }
     } else {
         quote! {
-            impl #impl_generics #er_path::er_internal::impls::saved::ErSavedError<#er_path::er_internal::ErSavedTree> for #wrap #type_generics #where_clause {
-                type Error = #stored;
-
-                fn into_saved_tree(self, mut #saved: #er_path::ErSavedList) -> #inner {
-                    let mut #tree = self.tree;
-                    #tree.saved.append(&mut #saved);
-                    #tree
+            impl #impl_generics #er_path::er_internal::impls::saved::ErOwnedFailure for #wrap #type_generics #where_clause {
+                fn tree_mut(&mut self) -> &mut #inner {
+                    &mut self.tree
                 }
             }
-            impl #node_impl #er_path::IntoErPart for #wrap #type_generics #node_where {
+            impl #branch_impl #er_path::IntoErBranch for #wrap #type_generics #branch_where {
                 type Error = #stored;
 
                 fn er_error(&self) -> &#stored {
                     &self.tree.top
                 }
 
-                fn into_er_part(self) -> #er_path::ErPart {
-                    let #tree: #er_path::ErTree<#node_root> =
+                fn into_er_branch(self) -> #er_path::ErBranch {
+                    let #tree: #er_path::ErTree<#branch_root> =
                         #er_path::IntoErTree::into_er_tree(self);
-                    #er_path::IntoErPart::into_er_part(#tree)
+                    #er_path::IntoErBranch::into_er_branch(#tree)
                 }
             }
-            impl #node_impl #er_path::IntoErPart for #alloc::boxed::Box<#wrap #type_generics> #node_where {
+            impl #branch_impl #er_path::IntoErBranch for #alloc::boxed::Box<#wrap #type_generics> #branch_where {
                 type Error = #stored;
 
                 fn er_error(&self) -> &#stored {
@@ -108,11 +101,10 @@ pub fn expand(
                 }
 
                 #[track_caller]
-                fn into_er_part(self) -> #er_path::ErPart {
-                    #er_path::IntoErPart::into_er_part(*self)
+                fn into_er_branch(self) -> #er_path::ErBranch {
+                    #er_path::IntoErBranch::into_er_branch(*self)
                 }
             }
-            impl #context_impl #er_path::ErErrorContextExt<#mode> for #wrap #type_generics #context_where {}
         }
     };
 
@@ -136,18 +128,18 @@ pub fn expand(
 
     let std_error_docs = options.std_error.then(|| {
         quote! {
-            /// Use `.er_wrap()` on a Result with this error to keep its tree, `.er_with_wrap()` if you
-            /// need the old top. A plain `.er()` or `.er_with()` on that Result boxes the Wrap, so error
-            /// searches can't see inside it.
+            /// Take the tree out with `.er_tree()` on a Result with this error, or on the error itself, then use
+            /// the normal methods. A plain `.er()` or `.er_with()` boxes the Wrap, so error searches can't see
+            /// inside it.
         }
     });
 
     let std_error_with = options.std_error.then(|| {
         quote! {
-            impl #node_impl #wrap #type_generics #node_where {
+            impl #branch_impl #wrap #type_generics #branch_where {
                 /// Build the new top from fields taken from the old top.
                 #[track_caller]
-                pub fn er_with<#new_top, #mode>(self, #top: impl #er_path::er_internal::ErWithFields<#node_root, #new_top, #mode>) -> #er_path::ErTree<#new_top>
+                pub fn er_with<#new_top, #mode>(self, #top: impl #er_path::er_internal::ErWithFields<#branch_root, #new_top, #mode>) -> #er_path::ErTree<#new_top>
                 where
                     #new_top: ::core::error::Error + 'static,
                 {
@@ -189,6 +181,7 @@ pub fn expand(
         #std_error_docs
         #[must_use]
         #visibility struct #wrap #declaration #where_clause {
+            /// The wrapped error tree.
             pub tree: #inner,
         }
         const _: () = {
@@ -200,6 +193,11 @@ pub fn expand(
 
                 fn deref(&self) -> &Self::Target {
                     &self.tree
+                }
+            }
+            impl #impl_generics ::core::ops::DerefMut for #wrap #type_generics #where_clause {
+                fn deref_mut(&mut self) -> &mut Self::Target {
+                    &mut self.tree
                 }
             }
             impl #impl_generics ::core::convert::From<#inner> for #wrap #type_generics #where_clause {
@@ -221,8 +219,16 @@ pub fn expand(
             }
             impl #impl_generics #wrap #type_generics #where_clause {
                 /// Save another report on the tree.
-                pub fn er_save(self, #title: impl ::core::convert::Into<#alloc::string::String>, #saved: impl #er_path::er_internal::ErSaveInput) -> #inner {
-                    self.tree.er_save(#title, #saved)
+                pub fn er_save(mut self, #title: impl ::core::convert::Into<#alloc::string::String>, #saved: impl #er_path::er_internal::ErSaveInput) -> Self {
+                    self.tree = self.tree.er_save(#title, #saved);
+                    self
+                }
+
+                /// Add sub errors to the wrapped tree.
+                #[track_caller]
+                pub fn er_add<#mode, #item_kind>(mut self, #value: impl #er_path::er_internal::aggregate::ErAggregateItems<#item_kind, Item: #er_path::er_internal::ErAllItem<#mode>>) -> Self {
+                    self.tree = self.tree.er_add(#value);
+                    self
                 }
             }
             #er_path::__er_if_shared! {

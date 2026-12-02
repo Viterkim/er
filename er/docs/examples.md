@@ -6,9 +6,15 @@ All examples use `use er::*;`
 
 ## TLDR
 
-Structs: Use `.er(())` for empty structs, `.er(path)` for 1 field structs, and `.er((port, enabled))` for 2 or more fields (closures for non Copy values).
+Structs: `.er(())`, `.er(path)` and `.er((port, enabled))` for 2+ fields.
 
-Enums: variant like `.er(|| ModeErr::variant_name(arg1))`.
+Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
+
+Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
+
+For owned values or a lookup like `user.name()` you sohuld use a closure: `.er(|_| (path, user.name()))`.
+
+The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
 Give each fallible function its own error type so `?` can't silently pass the same error all the way up without adding context. 
 
@@ -20,7 +26,7 @@ On things like Option<> you don't have to use Some(v)/.into().
 
 ```rust
 // Put your error type directly above your function.
-// You shouldn't use '#[er(format)]'
+// You shouldn't use '#[er(fmt)]'
 #[derive(Er)]
 pub struct MyFuncErr;
 
@@ -166,13 +172,21 @@ pub fn sync(path: &Path, host: &str, port: u16) -> ErResult<(), SyncErr> {
 }
 ```
 
-When they're all `Copy` (references like `&Path`, `&str`, `&String`, `&PathBuf`, numbers, etc.), its a tuple with zero allocations on the ok path, so you don't need another closure at `.er(e("..."))?` (you can also do it with `er_bail!` and `er_all!`).
+Since those are `Copy` nothing gets converted unless it fails, so you don't need a closure here (works with `er_bail!` and `er_all!` too).
 
-If a field needs a lookup like `user.name()` or you're building an enum variant, you should return a closure with `e`.
+If a field needs a lookup like `user.name()` or an enum variant, return a closure from `e` instead:
 
 ```rust
-let e = |msg| move |_| (path, user.name(), msg);
-// or for an enum:
+let user = &user;
+let e = |msg| move |_| (path, user.name(), port, msg);
+
+read_file(path).er(e("read file"))?;
+connect(host, port).er(e("connect"))?;
+```
+
+Or for an enum:
+
+```rust
 let e = |msg| move || SyncErr::failed(path, host, msg);
 
 read_file(path).er(e("read file"))?;
@@ -180,7 +194,7 @@ read_file(path).er(e("read file"))?;
 
 ## Print report
 
-If you want to keep the tree, you can call `.er_report()` (if you want to pass it on at a public boundary, checkout the `er_split()` part).
+If you want to keep the tree, you can call `.er_report()` (if you want to pass it on at a public boundary, check out the `er_split()` part).
 
 ```rust
 if let Err(error) = read_port("fakenumber") {
@@ -207,6 +221,8 @@ pub fn main() -> ErMain {
     Ok(())
 }
 ```
+
+If your program picks its own exit status, return `ErMain<ExitCode>` and finish with `Ok(code)`.
 
 ## Print top error
 
@@ -237,11 +253,11 @@ pub fn read_config(path: &Path) -> ErResult<String, ReadConfigErr> {
 }
 ```
 
-You don't need `ReadConfigErr::new(...)` (which is also generated), `path.to_path_buf()` or `String::from(...)` at the call, and no turbofish either since the return type already names `ReadConfigErr` (you only need `.er::<SubErr>(..)` when nothing names it yet, like inside `er_all!` or mid chain, but you don't need chains). The same field helpers work with `.er_with()` and `.er_val()`.
+You don't need `ReadConfigErr::new(...)`, `path.to_path_buf()`, `String::from(...)`, or a turbofish since the return type already names `ReadConfigErr`. Same helpers work with `.er_with()` and `.er_val()`.
 
-Copy stuff like `&Path` or `&str` goes straight in and only converts if the call fails. For owned values or lookups like `user.name()`, you can use a closure `.er(|_| (path, user.name()))` so the ok path skips them too.
+Copy values like `&Path` or `&str` go straight in and only convert on failure. For owned values or lookups like `user.name()`, use a closure `.er(|_| (path, user.name()))` so they only run on failure.
 
-You still get `new(...)` for constructing a value directly, and `.er(|| MyTypeErr { a, b })` works for a finished error.
+You still get `new(...)` if you want to build it directly, or `.er(|| MyTypeErr { a, b })`.
 
 You can pass values directly without `.as_ref()` or `.as_str()`, and `Option<T>` fields take `T` without `Some(...)`.
 
@@ -291,11 +307,28 @@ pub fn read_config(path: PathBuf, machine: &str) -> ErResult<String, TwoErr> {
 }
 ```
 
-It's just Arc/Rc depending on the platform, don't wrap values in `ErShared::new(...)` before the call just do `&path`.
+It's just Arc/Rc depending on the platform, don't wrap values in `ErShared::new(...)` before the call, just pass `path` (or `&path` if you only have a reference).
 
 ## Sharing / reusing errors
 
-If you need to reuse/share the result/error you can freeze with `.er_share()` (`er_find()` will still work):
+If you need to reuse/share a result/error, or put it in something that requires `Clone` (like a UI message enum in iced or a broadcast channel), freeze it with `.er_share()`:
+
+```rust
+#[derive(Clone)]
+pub enum Message {
+    Loaded(Result<Handle, ErSharedTree<LoadErr>>),
+}
+
+// sender: keeps the real tree, even if LoadErr isn't Clone
+let msg = Message::Loaded(load(path).er_share());
+
+// receiver: plugs straight into a new tree as a live sub-branch
+fn on_loaded(result: Result<Handle, ErSharedTree<LoadErr>>) -> ErResult<Handle, ViewErr> {
+    result.er(())
+}
+```
+
+Or storing a failed init and attaching it to later calls:
 
 ```rust
 pub struct Device {
@@ -313,9 +346,9 @@ impl Device {
 }
 ```
 
-`ErSharedTree` is `Clone` and read only, and like `ErTree` it doesn't implement `Debug` or `Display` (`failure.top` and `.er_report()` also work). 
+`ErSharedTree` is `Clone` even when your errors aren't. Plug it under a new error with `.er()` and it works just like a normal tree underneath.
 
-If you need `Debug` or you're done building the tree, you can derive `Clone` on your error and use `.er_split()` for `(MyError, String)` instead.
+If you need `Debug` or you're leaving your crate, use `.er_split()` for `(MyError, String)` instead.
 
 ## Non errors (ErFormat)
 
@@ -356,7 +389,7 @@ Use `.er_collect_all(())` to keep going and collect every error instead. If anyt
 
 ## Collect / aggregate / er_all!()
 
-Different error types are fine here. Already have an error or tree? Put it in the list directly, no need for `Err(...)`.
+Different error types are fine here. An error or tree you already have goes straight in the list, no need for `Err(...)`.
 
 ### Only parent context
 
@@ -368,7 +401,6 @@ pub struct ChecksErr {
 }
 
 pub fn check_inputs(port: &str, enabled: &str) -> ErResult<(), ChecksErr> {
-    // er_all returns (), so Ok(()) here
     er_all!((port, enabled), [port.parse::<u16>(), enabled.parse::<bool>()])
 }
 ```
@@ -390,9 +422,9 @@ pub struct ConfigErr {
 
 pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(), ConfigErr> {
     let top_err = (path, port, enabled);
-    let host = read_file(path).er(top_err)?; // first use
+    let host = read_file(path).er(top_err)?;
 
-    er_all!(top_err, [ // second use
+    er_all!(top_err, [
         port.parse::<u16>().er::<SubErr>(port),
         enabled.parse::<bool>().er::<SubErr>(enabled),
         host.trim().parse::<IpAddr>().er::<SubErr>(&host),
@@ -439,17 +471,22 @@ pub fn read_with_fallback(path: &Path, fallback: &Path) -> ErResult<String, Read
 }
 ```
 
-When you want to add multiple errors to a previous one, `er_add!` lets them have different types (it drops the oks from results like `er_all!`):
+If you have multiple errors and you want to add them to a previous one you can use `er_add!()` and they can even have different types (it drops oks like `er_all!()`):
 
 ```rust
 error = er_add!(error, [first_error, second_error]);
 ```
 
-You generally don't need this but you can start with just the top and then add whatever goes wrong during for example cleanup:
+Use `er_bail!(error, [cleanup_result, second_error])` to add errors and return right away (or `er_new!` if you want the tree back):
 
 ```rust
-let error = er_new!(ImportErr::rejected(path));
-let error = error.er_add(rollback_import());
+er_bail!(error, [cleanup_result, second_error]);
+```
+
+You can also start straight from a plain error and add whatever else went wrong (like the rollback failing too):
+
+```rust
+let error = ImportErr::rejected(path).er_add(rollback_import());
 
 er_bail!(error);
 ```
@@ -470,6 +507,8 @@ if let Err(error) = read_file(Path::new("missing85")) {
 }
 ```
 
+Searching is mostly for tests or debugging. If your code actually branches on an error (retry, fallback, etc.), carry that case up with `.er_with()` so the compiler checks it instead (see [good-and-bad.md][overusing-er-find]).
+
 ## Public error
 
 When you (as a library) want to give your consumer an error, don't give them an `ErTree`, give them a boring normal error (with `#[derive(Er)]`) and hand the report out next to it with `.er_split()`:
@@ -479,7 +518,7 @@ When you (as a library) want to give your consumer an error, don't give them an 
 pub enum PortError {
     Missing,
     // You can just use the normal formatting, just showing er format here if you prefer that style for public / boundary errors.
-    #[er(format = "Not a port: {input}")]
+    #[er(fmt = "Not a port: {input}")]
     InvalidPort { input: String },
 }
 
@@ -493,7 +532,7 @@ if let Err((PortError::InvalidPort { input }, report)) = read_port("nope") {
 }
 ```
 
-Once a function returns `Result<_, (MyError, String)>`, `?` and `er_bail!` split for you automatically, so you don't need to manually call `.er_split()`:
+If your function returns `Result<_, (MyError, String)>`, `?` and `er_bail!` split automatically so you don't need to call `.er_split()`:
 
 ```rust
 pub fn read_config(path: &Path) -> Result<Config, (ConfigError, String)> {
@@ -519,11 +558,9 @@ async fn create_user(Json(user): Json<NewUser>) -> Result<Json<User>, UserError>
 }
 ```
 
-It's important to note that the er apis like .er() automatically include the (Error, String) and use it as a saved attachment on the tree, which means that if you follow the pattern you don't have to make boilerplate yourself.
-
 ## Reports from somewhere else
 
-Say a library gives you `(StartError, String)`. Add what you were doing and Er saves their report under it.
+Say a library gives you `(StartError, String)` (or `(StartError, Option<String>)`). Add what you were doing and Er saves their report under it.
 
 ```rust
 let started = audio::start(setup).await.er(|| AudioErr::stopped(name))?;
@@ -532,22 +569,21 @@ let started = audio::start(setup).await.er(|| AudioErr::stopped(name))?;
 ```text
 AudioErr::Stopped { name: "speaker" } @ src/audio.rs:88:31
 `- audio startup failed
-
----- Saved: audio::StartError ----
-audio startup failed for speaker
-OpenErr { path: "app.db" } @ src/device.rs:39:10
-`- disk full
+   `- audio::StartError [saved]
+        audio startup failed for speaker
+        OpenErr { path: "app.db" } @ src/device.rs:39:10
+        `- disk full
 ```
 
-If their report sits in a field (or a server's response body), you can manually save with `.er_save()`:
+If their report sits in a field (or a server's response body), you can manually save it with `.er_save_with()`:
 
 ```rust
-client.send(request).er_save("server", |err| &err.body).er(id)?;
+client.send(request).er_save_with("server", |err| &err.body).er(id)?;
 ```
 
 ## Non errors (values)
 
-Never do this on a tree, you nuke it! This makes a new `ErTree`.
+Never use `.er_val()` on a tree, you nuke it! This makes a new `ErTree`.
 
 For values that don't implement `Error` like `Err(85)`, put the data in your own error:
 
@@ -561,7 +597,7 @@ pub fn check_device(result: Result<(), u8>) -> ErResult<(), DeviceErr> {
 }
 ```
 
-You can put the value on the error this function returns. If you need conversion logic, you can give the field its own data type and let the tuple helpers call `.into()` for you, instead of turning the value into another error and adding a layer above it.
+If a value needs conversion logic, give the field its own type with a `From` impl and let `.er_val()` convert it for you instead of wrapping it in a fake error.
 
 Here's `JsValue` as data on our error:
 
@@ -604,7 +640,38 @@ pub fn connect(server: &str, result: Result<(), JsValue>) -> ErResult<(), Connec
 }
 ```
 
-The function's return type chooses `ConnectErr`, and the helpers convert `server` into `String` and `v` into `JsData`. If some cases don't have that data, use an enum and put it on the variants that do.
+If only some cases have that data, use an enum and put it on those variants.
+
+## Panics
+
+Use `.er_val()` with an `ErPanic` field to grab the panic message from `.join()` or `catch_unwind`:
+
+```rust
+#[derive(Er)]
+pub struct ReaderErr {
+    pub name: String,
+    pub panic: ErPanic,
+}
+pub fn read(name: &str) -> ErResult<Config, ReaderErr> {
+    let reader = thread::spawn(load_config);
+
+    reader.join().er_val(|panic| (name, panic))
+}
+```
+
+```text
+ReaderErr { name: "config", panic: Panic("index 85 out of range") } @ src/config.rs:12:19
+```
+
+## Nested results
+
+`tokio::spawn(..).await` or a timeout hands you a Result inside a Result. Instead of writing `.er()` twice, `.er_flat()` flattens them into one so whichever failed goes under your error:
+
+```rust
+let row = tokio::spawn(load(id)).await.er_flat().er((id, "load user"))?;
+```
+
+Also works on `Result<Option<T>, E>` and `Option<Result<T, E>>`. Each call flattens one layer, so `timeout` + `spawn` takes two `.er_flat()` calls.
 
 ## Bail / return
 
@@ -617,9 +684,12 @@ if path.is_empty() {
 
 // With an existing error as the cause
 Err(error) => er_bail!(LoadErr::open(&path), error),
+
+// Keeping an existing tree and adding cleanup results below it
+Err(error) => er_bail!(error, [cleanup(&path)]),
 ```
 
-However for cases where the return type of the functions can't infer your scope like the inside of an `async` block / closure you can end with `ErResult::Ok(..)` so `er_bail!` can infer it:
+In an `async` block or closure where `er_bail!` can't infer the return type yet, end it with `ErOk(value)` (or `ErOk::<_, ReadErr>(value)`):
 
 ```rust
 let body = async {
@@ -628,7 +698,7 @@ let body = async {
         Err(error) => er_bail!(ReadErr::failed(url), error),
     };
 
-    ErResult::Ok(data.len())
+    ErOk(data.len())
 };
 ```
 
@@ -643,33 +713,35 @@ if let Err(error) = read_port("fakenumber") {
 
     println!("{}", snapshot.er_report());
 
-    for entry in snapshot.er_entries() {
-        println!("{}", entry.message);
+    for row in &snapshot.rows {
+        match row {
+            ErSnapshotRow::Error(entry) => println!("{}", entry.message),
+            ErSnapshotRow::Saved { saved, .. } => println!("  {}", saved.title),
+        }
     }
 }
 ```
 
-You can use `.top()` or `.er_report()` and on a Result `.er_snapshot()` saves Err and leaves Ok alone.
+On a Result, `.er_snapshot()` saves Err and leaves Ok alone (and you can grab the top message with `.top()`):
 
 ```rust
 let result: Result<u16, ErSnapshot> = read_port("fakenumber").er_snapshot();
 ```
 
-You can also attach an older snapshot to a new error with `.er_save()` if an earlier failure helps explain what happened (like a sync that failed earlier and left you offline):
+You can also save an older snapshot onto a new error with `.er_save()` (like an earlier sync failure that left you offline):
 
 ```rust
 let last_sync = sync(&db).await.er_snapshot().err();
 
-reconnect(&server).er(|_| ReconnectErr.er_save("last sync", &last_sync))?;
+reconnect(&server).er(()).er_save("last sync", &last_sync)?;
 ```
 
 ```text
 ReconnectErr @ src/net.rs:21:17
-`- connection refused
-
----- Saved: last sync ----
-SyncErr @ src/sync.rs:10:24
-`- database is locked
+|- connection refused
+`- last sync [saved]
+     SyncErr @ src/sync.rs:10:24
+     `- database is locked
 ```
 
 ## Tests
@@ -711,23 +783,26 @@ If you need to implement another crate's trait (like Axum's `IntoResponse`) on t
 ```rust
 #[derive(Er)]
 #[er(wrap(name = HandlerError))] // Defaults to HandlerErrWrap without name
-pub struct HandlerErr;
+pub enum HandlerErr {
+    NotFound,
+    Internal,
+}
 
-pub fn handler(input: &str) -> Result<u16, HandlerError> {
-    let port = input.parse().er(())?;
-    Ok(port)
+pub async fn handler(Path(name): Path<String>) -> Result<String, HandlerError> {
+    let value = lookup(&name).er(HandlerErr::not_found)?;
+    Ok(value)
 }
 ```
 
-If you use `?` the tree will be in `HandlerError` and callers can keep using `.er(())` on it like always. See [macros.md#wrap](https://github.com/Viterkim/er/blob/main/er/docs/macros.md#wrap) for the full Axum example and `std_error` (which you almost never need).
+If you use `?` the tree will be in `HandlerError`, `IntoResponse` can match `self.tree.top`, and callers can keep using `.er(())` on it like always. See [macros.md#wrap][er-wrap] for the full Axum example and `std_error` (which you almost never need).
 
 ## Foreign callbacks
 
-For cases like where SQLite chooses the error type for `FromSql` our callback can't return our tree (it gives us a box for an ordinary error) so we put the invalid value and use a manual src_location field:
+When a foreign callback like SQLite's `FromSql` wants an ordinary error instead of a tree, put the bad value on your error and add `#[er(src_location)]` to capture the line:
 
 ```rust
 #[derive(Er)]
-#[er(format = "invalid value kind {value:?} @ {location}")]
+#[er(fmt = "invalid value kind {value:?} @ {location}")]
 pub struct ValueKindErr {
     pub value: String,
     #[er(src_location)]
@@ -744,9 +819,9 @@ impl FromSql for ValueKind {
 }
 ```
 
-`new(value)` creates the ordinary error and captures the line where we call it inside the closure. The location isn't a constructor argument.
+`new(value)` fills `location` with that call line automatically without taking it as an argument.
 
-The query's caller gets to choose its error type. This is where we use `.er()` and say which item we were reading:
+Then the caller just uses `.er()` like normal:
 
 ```rust
 #[derive(Er)]
@@ -765,7 +840,7 @@ With the `stack_traces` feature which needs `std`, you can add `.er_save("stack 
 use std::backtrace::Backtrace;
 
 pub fn read_port(input: &str) -> ErResult<u16, ReadPortErr> {
-    input.parse().er(|_| ReadPortErr.er_save("stack trace", Backtrace::force_capture))
+    input.parse().er(()).er_save("stack trace", Backtrace::force_capture)
 }
 
 if let Err(error) = read_port("fakenumber") {
@@ -773,7 +848,7 @@ if let Err(error) = read_port("fakenumber") {
 }
 ```
 
-They follow the tree as you add context or aggregate it. They print below the report with everything else you saved, you can always call `.er_save()` again and there's no env variables to turn on.
+They follow the tree as you add context or aggregate it and print under the error you saved them on (no env variables needed).
 
 ## Formatting your types
 
@@ -781,7 +856,7 @@ The default output shows your type and its fields. You can give Display a differ
 
 ```rust
 #[derive(Er)]
-#[er(display = "Couldn't connect to {host} on port {port}")]
+#[er(fmt_display = "Couldn't connect to {host} on port {port}")]
 pub struct ConnectErr {
     pub host: String,
     pub port: u16,
@@ -797,8 +872,12 @@ Couldn't connect to ComputerKatten on port 85
 ConnectErr { host: "ComputerKatten", port: 85 }
 ```
 
-See [macros.md](https://github.com/Viterkim/er/blob/main/er/docs/macros.md) for `format`, `debug`, `display_alt`, `skip`, `censor` and custom formatting functions.
+See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`, `fmt_censor` and custom formatting functions.
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-090-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0100-1).
+
+[overusing-er-find]: good-and-bad.md#overusing-er_find
+[er-wrap]: macros.md#wrap
+[er-macros]: macros.md

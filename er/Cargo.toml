@@ -18,7 +18,7 @@ all-features = true
 doctest = false
 
 [features]
-default = ["src_locations", "macros"]
+default = ["std", "src_locations", "macros"]
 std = []
 src_locations = []
 stack_traces = ["std"]
@@ -26,7 +26,7 @@ small_path_src = []
 macros = ["dep:er-macros"]
 
 [dependencies]
-er-macros = { version = "=0.9.0", path = "../er-macros", optional = true }
+er-macros = { version = "=0.10.0", path = "../er-macros", optional = true }
 
 [lints]
 workspace = true

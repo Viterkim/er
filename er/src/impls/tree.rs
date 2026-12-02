@@ -1,35 +1,41 @@
-use crate::aggregate::ErAggregateItems;
-use crate::impls::node::find_below;
-use crate::impls::saved::snapshot_saved;
+use crate::aggregate::{self, ErAggregateItems};
+use crate::impls::branch::{find_below, find_here};
+use crate::impls::saved;
+use crate::internal::caller_location;
+use crate::lines;
 use crate::{
-    ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErEntries, ErErrorContextExt,
-    ErErrorWithSaved, ErFindAll, ErInput, ErNode, ErNodes, ErPart, ErReportError, ErSaveInput,
-    ErSavedList, ErSnapshot, ErSources, ErTree, ErTreeContext, ErWithFields, InternalReport,
-    IntoErPart, IntoErTree, IntoErTreeRef,
+    ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErFindAll, ErInput, ErLineError,
+    ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree, ErTreeContext, ErWalkTree,
+    ErWithFields, InternalReport, IntoErBranch, IntoErTree, IntoErTreeRef,
 };
-#[cfg(er_unsync)]
-use alloc::boxed::Box;
-use alloc::{string::String, vec::Vec};
-#[cfg(feature = "src_locations")]
-use core::panic::Location;
-use core::{error::Error, fmt, ops::Deref};
+use crate::{ErLevel, ErSub, ErValue};
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::{convert::identity, error::Error, fmt, ops::Deref, slice};
 
 impl<E: Error + 'static> ErTree<E> {
-    /// Put one error or a list below this one. The list can be empty.
+    /// Create a tree with this error on top and any sub errors below it.
     #[track_caller]
     pub fn new<Mode, Kind>(
         error: E,
         items: impl ErAggregateItems<Kind, Item: ErAllItem<Mode>>,
     ) -> Self {
-        Self::from(error).er_add(items)
+        // Declare sub before top so a panic in append drops top before the partial vec.
+        let mut sub = Vec::new();
+        let top = error;
+        aggregate::append(&mut sub, items);
+        Self {
+            top,
+            src_location: caller_location(),
+            sub,
+        }
     }
 
     /// Erase the top, keeping its sub errors and saved reports.
-    pub fn into_er_part(self) -> ErPart
+    pub fn into_er_branch(self) -> ErBranch
     where
         E: Into<ErBoxError>,
     {
-        self.into_part(Into::into)
+        self.into_branch(Into::into)
     }
 
     /// Returns the FIRST match.
@@ -48,7 +54,7 @@ impl<E: Error + 'static> ErTree<E> {
     ///
     /// `error.er_find_all::<PortErr>().find(|err| err.input == "aint_even_a_number_cmon_man")`
     pub fn er_find_all<T: Error + 'static>(&self) -> ErFindAll<'_, T> {
-        ErFindAll::new(&self.top, &self.nodes)
+        ErFindAll::new(&self.top, &self.sub)
     }
 }
 impl<E: ErReportError<ErBoxedInput>> ErBoxedTreeExt for ErTree<E> {
@@ -57,36 +63,34 @@ impl<E: ErReportError<ErBoxedInput>> ErBoxedTreeExt for ErTree<E> {
     }
 
     fn er_find_all<T: Error + 'static>(&self) -> ErFindAll<'_, T> {
-        ErFindAll::new(self.top.as_error(), &self.nodes)
+        ErFindAll::new(self.top.as_error(), &self.sub)
     }
 }
 
 impl<'a> InternalReport<'a> {
     pub fn find<T: Error + 'static>(&self) -> Option<&'a T> {
-        self.top
-            .downcast_ref::<T>()
-            .or_else(|| ErSources::new(self.top.source()).find_map(<dyn Error>::downcast_ref::<T>))
-            .or_else(|| find_below(self.nodes))
+        find_here(self.top).or_else(|| find_below(ErLevel::new(self.sub)))
     }
 }
-impl<E, Mode, Input> ErErrorContextExt<Mode, Input> for ErTree<E> where Self: IntoErPart<Input> {}
 impl<E: Error + Into<ErBoxError> + 'static, Fields> ErTreeContext<(Fields, ())> for ErTree<E> {
     type Fields = Fields;
 
+    #[inline]
     #[track_caller]
-    fn with_top<A: Error + 'static>(self, error: ErErrorWithSaved<A>) -> ErTree<A> {
+    fn with_top<A: Error + 'static>(self, error: A) -> ErTree<A> {
         with_source(error, self)
     }
 }
 #[diagnostic::do_not_recommend]
 impl<E, Fields> ErTreeContext<(Fields, ErBoxedInput)> for ErTree<E>
 where
-    Self: IntoErPart<ErBoxedInput>,
+    Self: IntoErBranch<ErBoxedInput>,
 {
     type Fields = Fields;
 
+    #[inline]
     #[track_caller]
-    fn with_top<A: Error + 'static>(self, error: ErErrorWithSaved<A>) -> ErTree<A> {
+    fn with_top<A: Error + 'static>(self, error: A) -> ErTree<A> {
         with_source(error, self)
     }
 }
@@ -121,43 +125,24 @@ impl<E> ErTree<E> {
         self.with_top(error)
     }
 
-    fn into_part(self, box_top: impl FnOnce(E) -> ErBoxError) -> ErPart {
-        ErPart {
-            node: ErNode {
-                error: box_top(self.top),
-                nodes: self.nodes,
-                #[cfg(feature = "src_locations")]
-                src_location: self.src_location,
-            },
-            saved: self.saved,
+    #[inline]
+    fn into_branch(self, box_top: impl FnOnce(E) -> ErBoxError) -> ErBranch {
+        ErBranch {
+            error: ErValue::new(box_top(self.top)),
+            sub: self.sub,
+            src_location: self.src_location,
         }
     }
 
+    /// Start a tree from any top error, including boxed errors like `ErBoxError`.
+    #[inline]
     #[track_caller]
-    pub(crate) fn from_top(top: E) -> Self {
+    pub fn from_top(top: E) -> Self {
         Self {
             top,
-            nodes: Vec::new(),
-            saved: ErSavedList::default(),
-            #[cfg(feature = "src_locations")]
-            src_location: Location::caller(),
+            sub: Vec::new(),
+            src_location: caller_location(),
         }
-    }
-
-    /// Follow sub error indices. An empty path selects the root.
-    pub fn er_at_path<Input>(&self, path: &[usize]) -> Option<&(dyn Error + 'static)>
-    where
-        E: ErReportError<Input>,
-    {
-        let Some((first, rest)) = path.split_first() else {
-            return Some(self.top.as_error());
-        };
-        let mut node = self.nodes.get(*first)?;
-        for index in rest {
-            node = node.er_view().1.get(*index)?;
-        }
-
-        Some(node.er_view().0)
     }
 
     /// The report a line at a time, without line endings. Only formats once.
@@ -165,27 +150,33 @@ impl<E> ErTree<E> {
     where
         E: ErReportError<Input>,
     {
-        crate::lines::for_each_line(&self.internal_report(), emit)
+        lines::for_each_line(&self.internal_report(), emit)
     }
 
     /// Like `for_each_line()`, but the callback can fail.
     pub fn try_for_each_line<X, Input>(
         &self,
         emit: impl FnMut(&str) -> Result<(), X>,
-    ) -> Result<(), crate::ErLineError<X>>
+    ) -> Result<(), ErLineError<X>>
     where
         E: ErReportError<Input>,
     {
-        crate::lines::try_for_each_line(&self.internal_report(), emit)
+        lines::try_for_each_line(&self.internal_report(), emit)
     }
 
-    /// Every error, including native sources.
-    pub fn er_entries<Input>(&self) -> ErEntries<'_>
+    /// Direct sub errors and saved reports on this tree, in the order they were added.
+    #[inline]
+    pub fn er_sub(&self) -> slice::Iter<'_, ErSub> {
+        self.sub.iter()
+    }
+
+    /// Walk this tree in report order, including native sources and saved reports.
+    pub fn er_walk_tree<Input>(&self) -> ErWalkTree<'_>
     where
         E: ErReportError<Input>,
     {
         let report = self.internal_report();
-        ErEntries::new(report.top, report.nodes, report.src_location)
+        ErWalkTree::new(report.top, report.sub, report.src_location)
     }
 
     /// Follows the root's `source()` chain.
@@ -194,7 +185,7 @@ impl<E> ErTree<E> {
     where
         E: ErReportError<Input>,
     {
-        ErSources::new(self.top.as_error().source())
+        ErSources::from_root(self.top.as_error())
     }
 
     /// Save the messages, tree structure and locations, without keeping the errors.
@@ -202,9 +193,8 @@ impl<E> ErTree<E> {
     where
         E: ErReportError<Input>,
     {
-        let mut snapshot: ErSnapshot = self.er_entries().into();
-        snapshot.saved = snapshot_saved(&self.saved);
-        snapshot
+        let report = self.internal_report();
+        ErSnapshot::capture(report.top, report.sub, report.src_location)
     }
 
     pub(crate) fn internal_report<Input>(&self) -> InternalReport<'_>
@@ -220,54 +210,34 @@ impl<E> ErTree<E> {
     where
         E: ErReportError<Input>,
     {
-        self.internal_report().render_string()
+        InternalReport::render_tree(self.top.as_error(), &self.sub, self.src_location)
     }
 
     /// Write the report straight to a buffer. The writer can return `fmt::Error` to stop early.
-    pub fn er_write_report<Input>(&self, writer: &mut (impl fmt::Write + ?Sized)) -> fmt::Result
+    pub fn er_write_report<Input>(&self, mut writer: &mut (impl fmt::Write + ?Sized)) -> fmt::Result
     where
         E: ErReportError<Input>,
     {
-        writer.write_fmt(format_args!("{}", self.internal_report()))
+        self.internal_report().write_to(&mut writer)
     }
 
     /// Save another report on this tree.
     pub fn er_save(mut self, title: impl Into<String>, saved: impl ErSaveInput) -> Self {
-        saved.er_save_into(title.into(), &mut self.saved);
+        saved::push_save(&mut self.sub, saved.er_save_into(title.into()));
         self
     }
 
     /// Add an error, tree or Result below the current top. Successful Results are skipped.
+    /// An existing tree keeps its location. A plain error has no location of its own.
     /// Pass a collection or iterator to add several. Use `er_add!(tree, [first, second])` for different types.
     #[track_caller]
     #[inline]
     pub fn er_add<Mode, Kind>(
-        self,
+        mut self,
         items: impl ErAggregateItems<Kind, Item: ErAllItem<Mode>>,
     ) -> Self {
-        // Bind in reverse field order so a panicking iterator still drops the top first.
-        let Self {
-            #[cfg(feature = "src_locations")]
-            src_location,
-            mut saved,
-            mut nodes,
-            top,
-        } = self;
-
-        crate::aggregate::append(&mut nodes, &mut saved, items);
-
-        Self {
-            top,
-            nodes,
-            saved,
-            #[cfg(feature = "src_locations")]
-            src_location,
-        }
-    }
-
-    /// The stored sub errors, no root or native sources.
-    pub fn er_descendants(&self) -> ErNodes<'_> {
-        ErNodes::new(&self.nodes)
+        aggregate::append(&mut self.sub, items);
+        self
     }
 
     /// Take the top error and its whole report out of the tree.
@@ -277,7 +247,7 @@ impl<E> ErTree<E> {
     where
         E: ErReportError<Input>,
     {
-        self.er_split_with(core::convert::identity)
+        self.er_split_with(identity)
     }
 
     /// Give the top error and its report to the closure.
@@ -287,15 +257,12 @@ impl<E> ErTree<E> {
         E: ErReportError<Input>,
     {
         let report = self.er_report();
-        let Self {
-            top, nodes, saved, ..
-        } = self;
+        let Self { top, sub, .. } = self;
 
         // The output stays a local while the rest drops, a panicking destructor down there would leak it
         // out of the return slot.
         let output = into((top, report));
-        drop(nodes);
-        drop(saved);
+        drop(sub);
 
         output
     }
@@ -347,7 +314,7 @@ impl<E: Error + 'static> From<E> for ErTree<E> {
         Self::from_top(error)
     }
 }
-impl<E: Error + Into<ErBoxError> + 'static> IntoErPart for ErTree<E> {
+impl<E: Error + Into<ErBoxError> + 'static> IntoErBranch for ErTree<E> {
     type Error = E;
 
     fn er_error(&self) -> &E {
@@ -355,14 +322,14 @@ impl<E: Error + Into<ErBoxError> + 'static> IntoErPart for ErTree<E> {
     }
 
     #[inline]
-    fn into_er_part(self) -> ErPart {
-        ErTree::into_er_part(self)
+    fn into_er_branch(self) -> ErBranch {
+        ErTree::into_er_branch(self)
     }
 }
 
 macro_rules! boxed_top {
     ($top:ty) => {
-        impl IntoErPart<ErBoxedInput> for ErTree<$top> {
+        impl IntoErBranch<ErBoxedInput> for ErTree<$top> {
             type Error = $top;
 
             fn er_error(&self) -> &Self::Error {
@@ -370,8 +337,8 @@ macro_rules! boxed_top {
             }
 
             #[inline]
-            fn into_er_part(self) -> ErPart {
-                self.into_part(|top| top)
+            fn into_er_branch(self) -> ErBranch {
+                self.into_branch(|top| top)
             }
         }
     };
@@ -384,41 +351,33 @@ boxed_top!(Box<dyn Error + Send>);
 #[cfg(er_unsync)]
 boxed_top!(Box<dyn Error + Sync>);
 
-// Cold, so the Vec work stays out of the caller's success path. Building empty contexts inline saves a few ns
-// per failure, but every function with an `.er(())` grows. With an error type per function the successful
-// calls then run 40% slower, and up to 5 times slower when small functions get too big to inline.
-#[cold]
+#[inline]
 #[track_caller]
-pub fn with_source<E, Input>(error: ErErrorWithSaved<E>, source: impl ErInput<Input>) -> ErTree<E>
+pub fn with_source<E, Input>(top: E, source: impl ErInput<Input>) -> ErTree<E>
 where
     E: Error + 'static,
 {
-    build_tree(error, source)
+    build_tree(top, source)
 }
 
 /// The body of `with_source`, for a cold function that builds the error too and shouldn't pay for a second call.
+/// The body of `with_source`, for a cold function that builds the error too and shouldn't pay for a second call.
 #[inline(always)]
 #[track_caller]
-pub fn build_tree<E, Input>(error: ErErrorWithSaved<E>, source: impl ErInput<Input>) -> ErTree<E>
+pub fn build_tree<E, Input>(top: E, source: impl ErInput<Input>) -> ErTree<E>
 where
     E: Error + 'static,
 {
-    // Allocate first so the node can go straight into its slot.
-    let mut nodes = Vec::with_capacity(1);
-    let ErPart { node, mut saved } = source.into_er_input();
-    nodes.push(node);
-
-    let ErErrorWithSaved {
-        value: top,
-        saved: mut extra,
-    } = error;
-    saved.append(&mut extra);
-
     ErTree {
         top,
-        nodes,
-        saved,
-        #[cfg(feature = "src_locations")]
-        src_location: Location::caller(),
+        src_location: caller_location(),
+        sub: boxed_sub(source.into_er_input()).into_vec(),
     }
+}
+
+#[cold]
+#[inline(never)]
+fn boxed_sub(branch: ErBranch) -> Box<[ErSub]> {
+    let list = Box::<[ErSub; 1]>::new_uninit();
+    Box::write(list, [ErSub::Branch(branch)]) as Box<[ErSub]>
 }

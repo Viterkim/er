@@ -16,7 +16,10 @@ pub fn same_as_live() {
         let tree = ErTree::new(Message::new(message), [sub, sibling]);
         let snapshot = tree.er_snapshot();
         let mut renumbered = snapshot.clone();
-        for entry in &mut renumbered.entries {
+        for row in &mut renumbered.rows {
+            let ErSnapshotRow::Error(entry) = row else {
+                continue;
+            };
             entry.index += 85;
             entry.parent = entry.parent.map(|parent| parent + 85);
         }
@@ -85,12 +88,80 @@ pub fn invalid_depth() {
     let mut snapshot = ErTree::new(Message::new("top"), [Message::new("sub")]).er_snapshot();
 
     for depth in [0, usize::MAX] {
-        snapshot.entries[1].depth = depth;
+        let ErSnapshotRow::Error(entry) = &mut snapshot.rows[1] else {
+            panic!()
+        };
+        entry.depth = depth;
         assert_eq!(snapshot.er_report(), "ER_INVALID_SNAPSHOT");
         let mut output = String::new();
         assert_eq!(
-            er::er_internal::render::report::write_entries(&mut output, snapshot.er_entries()),
+            er::er_internal::render::report::write_entries(
+                &mut output,
+                snapshot.rows.iter().filter_map(ErSnapshotRow::as_error),
+            ),
             Err(std::fmt::Error)
         );
     }
+}
+
+#[test]
+pub fn removed_parent() {
+    let first = ErTree::from(Message::new("first"));
+    let second = ErTree::from(Message::new("second")).er_save("note", "second's note");
+    let mut snapshot = ErTree::new(Message::new("root"), [first, second]).er_snapshot();
+
+    snapshot.rows.remove(2);
+    assert_eq!(snapshot.er_report(), "ER_INVALID_SNAPSHOT");
+}
+
+#[test]
+pub fn saved_rows_have_no_children() {
+    let mut snapshot = ErTree::from(Message::new("root"))
+        .er_save("note", "body")
+        .er_snapshot();
+    let children = ErTree::from(Message::new("root"))
+        .er_add(Message::new("child"))
+        .er_save("child", "body")
+        .er_snapshot();
+
+    for mut child in children.rows.into_iter().skip(1) {
+        match &mut child {
+            ErSnapshotRow::Error(entry) => entry.depth = 2,
+            ErSnapshotRow::Saved { depth, .. } => *depth = 2,
+        }
+        snapshot.rows.push(child);
+        assert_eq!(snapshot.er_report(), "ER_INVALID_SNAPSHOT");
+        snapshot.rows.pop();
+    }
+}
+
+#[test]
+pub fn deep_locations() {
+    let grandchild = ErTree::new(Message::new("unlocated"), [Message::new("grandchild")]);
+    let first = ErTree::new(Message::new("first"), [Message::new("same")]);
+    let second = ErTree::new(Message::new("second"), [grandchild]);
+    let parent =
+        ErTree::new(Message::new("unlocated"), [first, second]).er(|| Message::new("unlocated"));
+    let mut snapshot = ErTree::new(Message::new("unlocated"), [parent]).er_snapshot();
+
+    for row in &mut snapshot.rows {
+        let ErSnapshotRow::Error(entry) = row else {
+            continue;
+        };
+        entry.src_location = (entry.message != "unlocated").then(|| ErSnapshotLocation {
+            file: "here.rs".into(),
+            line: 1,
+            column: 1,
+        });
+    }
+
+    let report = snapshot.er_report();
+    let located: Vec<_> = report
+        .lines()
+        .filter_map(|line| {
+            line.split_once(" @ ")
+                .map(|(prefix, _)| prefix.split_whitespace().last().unwrap())
+        })
+        .collect();
+    assert_eq!(located, ["first", "second", "grandchild"]);
 }

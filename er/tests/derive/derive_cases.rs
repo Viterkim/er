@@ -9,7 +9,7 @@ pub trait HasValue {
 
 #[derive(Er)]
 pub struct Projected<T> {
-    #[er(skip)]
+    #[er(fmt_skip)]
     pub marker: PhantomData<T>,
     pub value: <Self as HasValue>::Value,
 }
@@ -19,7 +19,7 @@ impl<T> HasValue for Projected<T> {
 
 #[derive(Er)]
 pub struct ProjectionTree<T> {
-    #[er(skip)]
+    #[er(fmt_skip)]
     pub marker: PhantomData<T>,
     pub below: Vec<(Self, <Self as HasValue>::Value)>,
 }
@@ -76,10 +76,9 @@ pub fn lifetime_projection() {
 
     let tree = ErTree {
         top: error,
-        nodes: Vec::new(),
-        saved: ErSavedList::default(),
-        #[cfg(feature = "src_locations")]
-        src_location: std::panic::Location::caller(),
+        sub: Vec::new(),
+
+        src_location: None,
     };
     let wrapped = BorrowedProjectionWrap::from(tree);
 
@@ -137,7 +136,7 @@ pub struct ValueErr<T> {
 pub type Port = u16;
 #[derive(Er)]
 pub struct ConnectErr {
-    #[er(exact, censor)]
+    #[er(exact, fmt_censor)]
     pub port: Port,
 }
 
@@ -300,4 +299,89 @@ pub fn raw_type_names() {
 #[derive(Er)]
 pub enum StageErr {
     Gen,
+}
+
+#[test]
+fn type_macro_in_constructor() {
+    const fn size() -> usize {
+        2
+    }
+
+    macro_rules! arr {
+        () => {
+            [u8; size()]
+        };
+    }
+
+    #[derive(Er)]
+    struct Data {
+        size: u8,
+        buf: arr!(),
+    }
+
+    let _ = Data::new(2, [7, 8]);
+
+    macro_rules! count {
+        () => {
+            size()
+        };
+    }
+
+    #[derive(Er)]
+    struct ExprMacroData {
+        size: u8,
+        buf: [u8; count!()],
+    }
+
+    let _ = ExprMacroData::new(2, [7, 8]);
+}
+
+#[test]
+#[deny(warnings)]
+fn tree_in_callback() {
+    mod app {
+        #[derive(Debug)]
+        pub struct ErTree(pub u8);
+    }
+    trait Assoc {
+        type Item;
+    }
+    impl Assoc for ErTree<std::fmt::Error> {
+        type Item = u8;
+    }
+    trait Kind<T> {
+        type Id;
+    }
+    impl Kind<ErTree<std::fmt::Error>> for () {
+        type Id = u8;
+    }
+
+    #[derive(Er)]
+    struct Callback {
+        func: fn(ErTree<std::fmt::Error>),
+        marker: std::marker::PhantomData<ErTree<std::fmt::Error>>,
+        #[er(fmt_skip)]
+        callback: Box<dyn FnOnce(ErTree<std::fmt::Error>)>,
+        unrelated: app::ErTree,
+        projected: <ErTree<std::fmt::Error> as Assoc>::Item,
+        trait_arg_projected: <() as Kind<ErTree<std::fmt::Error>>>::Id,
+    }
+
+    let value = Callback::new(
+        drop,
+        std::marker::PhantomData,
+        Box::new(drop) as Box<dyn FnOnce(_)>,
+        app::ErTree(1),
+        2,
+        3,
+    );
+    (value.callback)(ErTree::from(std::fmt::Error));
+    assert_eq!(
+        (
+            value.unrelated.0,
+            value.projected,
+            value.trait_arg_projected
+        ),
+        (1, 2, 3)
+    );
 }

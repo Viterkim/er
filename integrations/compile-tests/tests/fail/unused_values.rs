@@ -14,7 +14,7 @@ pub enum Kind {
 pub fn main() {
     let tree = ErTree::from(AppErr);
     tree.er_report();
-    tree.er_entries();
+    tree.er_walk_tree();
     ErTree::from(AppErr);
     AppErrWrap { tree: ErTree::from(AppErr) };
     AppErr::new();

@@ -20,41 +20,23 @@ impl Error for Native {
 }
 
 #[test]
-pub fn lookup() {
-    let group = ErTree::new(Native(Leaf(99)), [Leaf(1), Leaf(2)]);
-    let read: ErResult<(), Leaf> = Err("bad".parse::<u8>().unwrap_err()).er(|_| 3);
-
-    let tree: ErTree<Leaf> =
-        er_all!(|_| 0, [Err::<(), _>(group), Ok::<u8, Leaf>(7), read]).unwrap_err();
-
-    let leaf =
-        |error: Option<&(dyn Error + 'static)>| error.unwrap().downcast_ref::<Leaf>().unwrap().0;
-    for (path, value) in [
-        (&[][..], 0),
-        (&[0, 0][..], 1),
-        (&[0, 1][..], 2),
-        (&[1][..], 3),
-    ] {
-        assert_eq!(leaf(tree.er_at_path(path)), value);
-    }
-    assert!(tree.er_at_path(&[0, 2]).is_none());
-}
-
-#[test]
 pub fn walk() {
     let tree = ErTree::new(
         Native(Leaf(0)),
         [
-            ErTree::new(Native(Leaf(1)), [ErTree::from(Leaf(2))]).into_er_part(),
-            ErTree::from(Leaf(3)).into_er_part(),
+            ErTree::new(Native(Leaf(1)), [ErTree::from(Leaf(2))]).into_er_branch(),
+            ErTree::from(Leaf(3)).into_er_branch(),
         ],
     );
     let report = tree;
     let _: ErFindAll<'_, Leaf> = report.er_find_all();
 
-    let entries: Vec<_> = report.er_entries().collect();
+    let entries: Vec<_> = report
+        .er_walk_tree()
+        .filter_map(|item| item.as_error())
+        .collect();
 
-    use ErEntryKind::{Node, Root, Source};
+    use ErEntryKind::{Branch, Root, Source};
 
     assert_eq!(
         entries
@@ -64,34 +46,34 @@ pub fn walk() {
         [
             (0, Root, None, 0, true),
             (1, Source, Some(0), 1, false),
-            (2, Node, Some(0), 1, false),
+            (2, Branch, Some(0), 1, false),
             (3, Source, Some(2), 2, false),
-            (4, Node, Some(2), 2, true),
-            (5, Node, Some(0), 1, true),
+            (4, Branch, Some(2), 2, true),
+            (5, Branch, Some(0), 1, true),
         ]
     );
 
-    let descendants: Vec<_> = report
-        .er_descendants()
-        .map(|node| node.error.to_string())
+    let branches: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.kind == Branch)
+        .map(|entry| entry.error.to_string())
         .collect();
-    assert_eq!(descendants, ["native", "Leaf(2)", "Leaf(3)"]);
+    assert_eq!(branches, ["native", "Leaf(2)", "Leaf(3)"]);
 }
 
 #[test]
 pub fn clone() {
     let tree = ErTree::new(Native(Leaf(0)), [Native(Leaf(1)), Native(Leaf(2))]);
 
-    let mut entries = tree.er_entries();
-    entries.next();
+    let mut walk = tree.er_walk_tree();
+    walk.next();
     assert_eq!(
-        entries.clone().map(|entry| entry.index).collect::<Vec<_>>(),
-        entries.map(|entry| entry.index).collect::<Vec<_>>()
+        walk.clone()
+            .filter_map(|item| item.as_error().map(|entry| entry.index))
+            .collect::<Vec<_>>(),
+        walk.filter_map(|item| item.as_error().map(|entry| entry.index))
+            .collect::<Vec<_>>()
     );
-
-    let mut nodes = tree.er_descendants();
-    nodes.next();
-    assert_eq!(nodes.clone().count(), nodes.count());
 
     let mut sources = ErSources::new(Some(&tree.top));
     sources.next();
@@ -141,10 +123,23 @@ pub fn lazy_matches() {
         }],
     );
 
+    assert!(tree.er_find_all::<SharedSource>().next().is_some());
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+
     let mut matches = tree.er_find_all::<Leaf>();
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 
     matches.next().unwrap();
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+    #[derive(Er)]
+    struct Outer(#[er(source)] SharedSource);
+
+    let tree = er_new!(Outer(SharedSource {
+        calls: calls.clone(),
+    }));
+    assert!(tree.er_find::<SharedSource>().is_some());
+    assert!(tree.er_find_all::<SharedSource>().next().is_some());
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
 
@@ -186,53 +181,86 @@ pub fn find_all_is_unpin() {
 }
 
 #[test]
-#[cfg(feature = "src_locations")]
 pub fn src_locations() {
     let line = line!() + 1;
     let direct = ErTree::from(Leaf(0));
-    let src: ErSrcLocation = direct.src_location;
+    let src = direct.src_location;
 
-    assert_eq!((src.file(), src.line()), (file!(), line));
+    assert_eq!(
+        src.map(|src| (src.file(), src.line())),
+        cfg!(feature = "src_locations").then_some((file!(), line))
+    );
 
-    let plain = Leaf(1);
-    let existing = direct;
-    let line = line!() + 4;
+    let first_item = line!() + 4;
     let tree: ErTree<Leaf> = er_all!(
         |_| 2,
         [
-            plain,
+            Leaf(1),
             "bad".parse::<u16>().unwrap_err(),
-            "not a valid boolean option value".parse::<bool>(),
-            existing,
+            "bad".parse::<bool>(),
+            direct,
         ]
     )
     .unwrap_err();
 
-    assert_eq!(tree.nodes[0].src_location.line(), line);
-    assert_eq!(tree.nodes[2].src_location.line(), line + 2);
-    assert_eq!(tree.nodes[3].src_location, src);
+    let expected_lines = [first_item, first_item + 1, first_item + 2];
+    for (branch, expected_line) in tree
+        .er_sub()
+        .filter_map(ErSub::as_branch)
+        .take(3)
+        .zip(expected_lines)
+    {
+        assert_eq!(
+            branch.src_location.map(|loc| (loc.file(), loc.line())),
+            cfg!(feature = "src_locations").then_some((file!(), expected_line))
+        );
+    }
+    assert_eq!(
+        tree.er_sub()
+            .filter_map(ErSub::as_branch)
+            .nth(3)
+            .unwrap()
+            .src_location,
+        src
+    );
+
+    let add_line = line!() + 1;
+    let tree = er_add!(tree, [Leaf(6), "bad".parse::<u16>()]);
+
+    for branch in tree.er_sub().filter_map(ErSub::as_branch).skip(4) {
+        assert_eq!(
+            branch.src_location.map(|loc| (loc.file(), loc.line())),
+            cfg!(feature = "src_locations").then_some((file!(), add_line))
+        );
+    }
+
+    assert_eq!(ErBranch::new(Leaf(9)).src_location, None);
 
     let missing: Option<()> = None;
     let line = line!() + 1;
     let tree = missing.er::<Leaf>(|_| 3).unwrap_err();
 
-    assert_eq!(tree.src_location.line(), line);
-
-    let line = line!() + 1;
-    let tree = ErTree::new(Leaf(5), [Leaf(6)]);
-
-    assert_eq!(tree.nodes[0].src_location.line(), line);
+    assert_eq!(
+        tree.src_location.map(|src| src.line()),
+        cfg!(feature = "src_locations").then_some(line)
+    );
 
     let boxed: Box<dyn Error + Send + Sync> = Box::new(Leaf(7));
     let result: Result<(), ErBoxError> = Err(boxed);
     let line = line!() + 1;
     let tree = result.er::<Leaf>(|_| 8).unwrap_err();
 
-    assert_eq!(tree.nodes[0].src_location.line(), line);
-
-    let boxed: ErBoxError = Box::new(Leaf(9));
-    let line = line!() + 1;
-    let node = boxed.into_er_part();
-
-    assert_eq!(node.node.src_location.line(), line);
+    assert_eq!(
+        tree.src_location.map(|src| src.line()),
+        cfg!(feature = "src_locations").then_some(line)
+    );
+    assert_eq!(
+        tree.er_sub()
+            .filter_map(ErSub::as_branch)
+            .next()
+            .unwrap()
+            .src_location
+            .map(|src| src.line()),
+        cfg!(feature = "src_locations").then_some(line)
+    );
 }

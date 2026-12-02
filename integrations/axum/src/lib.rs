@@ -1,4 +1,5 @@
 use axum::{
+    extract::Path,
     http::StatusCode,
     response::{IntoResponse, Response},
 };
@@ -6,9 +7,9 @@ use er::*;
 
 #[derive(Er)]
 pub struct NotFoundErr(pub String);
-pub fn lookup(name: &str) -> ErResult<&str, NotFoundErr> {
+pub fn lookup(name: &str) -> ErResult<String, NotFoundErr> {
     if name == "HaandboldFuglen" {
-        Ok(name)
+        Ok(name.into())
     } else {
         er_bail!(|_| name);
     }
@@ -16,19 +17,21 @@ pub fn lookup(name: &str) -> ErResult<&str, NotFoundErr> {
 
 #[derive(Er)]
 #[er(wrap)]
-pub struct HandlerErr;
-pub fn handler(name: &str) -> Result<&str, HandlerErrWrap> {
-    let value = lookup(name).er(())?;
+pub enum HandlerErr {
+    NotFound,
+    Internal,
+}
+pub async fn handler(Path(name): Path<String>) -> Result<String, HandlerErrWrap> {
+    let value = lookup(&name).er(HandlerErr::not_found)?;
     Ok(value)
 }
 
 // Wrap gives us a local type for Axum's trait.
 impl IntoResponse for HandlerErrWrap {
     fn into_response(self) -> Response {
-        let status = if self.er_contains::<NotFoundErr>() {
-            StatusCode::NOT_FOUND
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
+        let status = match self.tree.top {
+            HandlerErr::NotFound => StatusCode::NOT_FOUND,
+            HandlerErr::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
 
         (status, self.tree.top.to_string()).into_response()
@@ -41,15 +44,28 @@ pub mod tests {
 
     #[test]
     pub fn boundary() {
-        let response = handler("HaandboldFuglen").into_response();
-        assert_eq!(response.status(), StatusCode::OK);
+        use std::future::Future;
+        use std::pin::pin;
+        use std::task::{Context, Poll, Waker};
 
-        let response = handler("missing").into_response();
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let _router: axum::Router =
+            axum::Router::new().route("/{name}", axum::routing::get(handler));
 
-        let error = HandlerErrWrap::from(HandlerErr::new());
+        let mut context = Context::from_waker(Waker::noop());
+        let Poll::Ready(ok) = pin!(handler(Path("HaandboldFuglen".into()))).poll(&mut context)
+        else {
+            panic!("handler unexpectedly suspended");
+        };
+        assert_eq!(ok.into_response().status(), StatusCode::OK);
+
+        let Poll::Ready(missing) = pin!(handler(Path("missing".into()))).poll(&mut context) else {
+            panic!("handler unexpectedly suspended");
+        };
+        assert_eq!(missing.into_response().status(), StatusCode::NOT_FOUND);
+
+        let error = HandlerErr::Internal.er_add(NotFoundErr::new("internal resource"));
         assert_eq!(
-            error.into_response().status(),
+            HandlerErrWrap::from(error).into_response().status(),
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }

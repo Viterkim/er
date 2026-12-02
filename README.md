@@ -6,7 +6,7 @@ Design typed errors around what your caller cares about, not what errors you get
 
 ```toml
 [dependencies]
-er = "0.9"
+er = "0.10"
 ```
 
 [Full examples / usage patterns](er/docs/examples.md)
@@ -158,14 +158,13 @@ If you want bigger / more detailed comparisons for `thiserror, anyhow, snafu, er
 
 [Tricky comparison: multiple errors, using their data and public boundaries](er/docs/tricky-error-comparison.md)
 
-## Putting it all together
+## A multi function example
 
 ```rust
 #[derive(Er)]
 pub struct ReadConfigFileErr;
 
 pub fn read_config_file(path: &Path) -> ErResult<String, ReadConfigFileErr> {
-    // Still gets source location
     read_file(path).er(())
 }
 
@@ -175,7 +174,6 @@ pub struct ConfigErr {
     pub enabled: String,
 }
 
-// Exit on the first error
 pub fn check_config_exit_early(path: &Path, port: &str, enabled: &str) -> ErResult<(), ConfigErr> {
     // Nothing gets built unless it fails
     let e = (port, enabled);
@@ -211,45 +209,44 @@ ConfigErr { port: "nope", enabled: "nah" } @ src/main.rs:46:5
 
 ## Using 'er'
 
-For all patterns/how to use 'er' you (or your agent) should read [examples / patterns docs](er/docs/examples.md), with common mistakes in [good and bad](er/docs/good-and-bad.md).
+You(or your agent) should read [examples / patterns docs](er/docs/examples.md), with common mistakes in [good and bad](er/docs/good-and-bad.md).
 
 ### Helpers / constructors
 
-Structs: `.er(())` for empty, `.er(path)` for 1 field, and `.er((port, enabled))` for 2+ fields.
+Structs: `.er(())`, `.er(path)` and `.er((port, enabled))` for 2+ fields.
 
-Enums: specify variant like: `.er(|| ModeErr::variant_name(arg1))`.
+Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
-Copy values/references (like `&Path`) you can just write without a closure because they only get converted when the call fails.
+Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
 
-For owned values, or a lookup like `user.name()` you should use a closure so they only run on failure: `.er(|_| (path, user.name()))`.
+For owned values or a lookup like `user.name()` you sohuld use a closure: `.er(|_| (path, user.name()))`.
 
-Just use the helpers then the type is inferred, but you can also manually write out `.er(|| MyTypeErr { a, b })`. The helpers take care of stuff like not having to call `.into()` or type the error name, which is why you should just do `.er(())?` instead of `.er(|| MyGoodError)?`.
+The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
 ### Making errors
 
-Most functions that deal with errors should have their own error type, directly above the function. That forces you to add what this function was doing with `.er()`, otherwise you can just `?` the same error all the way up.
+Most functions that deal with errors should have their own error type directly above the function. That forces you to add context with `.er()` (otherwise you can just `?` the same error all the way up).
 
 ```rust
-// Put your error type directly above your function.
-// You don't have to do '#[er(format)]' and you don't have to 'hide' what's going on. In many cases, errors are for internal use.
+// You don't have to do '#[er(fmt)]' and you don't have to 'hide' what's going on.
 #[derive(Er)]
 pub struct MyFuncErr;
 
 pub fn my_func() -> ErResult<(), MyFuncErr> {
     something_else().er(())?;
-    // more real code
+    // more real code here...
 }
 
-// Context which is relevant in your logs / to your consumer
+// Relevant context for your logs / consumer 
 #[derive(Er)]
 pub struct MyOtherErr {
-    pub path: PathBuf, // What file didn't exist
-    // Include messages in the type itself, don't use `#[er(format)]` for that
-    pub msg: &'static str, // Bonus: even if it was an Option<>, Some(v)/.into() wouldn't be needed
+    pub path: PathBuf,
+    // Include messages in the type itself, don't use `#[er(fmt)]`
+    pub msg: &'static str,
 }
 
 pub fn other_func(path: &str) -> ErResult<(), MyOtherErr> {
-    // Usually pass values directly, no .as_ref()/.as_str(), and Option<T> takes T without Some().
+    // Usually pass values directly, no .as_ref()/.as_str()
     if path.is_empty() {
         er_bail!((path, "no file given"));
     }
@@ -259,9 +256,9 @@ pub fn other_func(path: &str) -> ErResult<(), MyOtherErr> {
 
 Your errors shouldn't be huge pyramids. Give your caller data to control logic/flow (the lower errors are there for printing below automatically, and your data/flow is what you decide). 
 
-Rust has a type system you can use so put your message separately as a field and have the other data alongside instead of abusing 'String' and `#[er(format)]` (er will format it automatically so you can see it all).
+Rust has a type system you can use... Put your message separately as a field and have the other data alongside instead of abusing 'String' and `#[er(fmt)]` (er will format it automatically).
 
-Carry data up with `.er_with(|err|)` instead of runtime searching (`.er_find()`), and use `ErShared<T>` on fields if you want to share data without cloning.
+Carry data up with `.er_with(|err|)` instead of runtime searching (`.er_find()`). If you want to share data without cloning you can use `ErShared<T>` on fields, or `.er_share()` on a tree/result when several places need the same failure (and those can even be sub branches on owned trees).
 
 ### Don't use .map_err()
 
@@ -275,7 +272,7 @@ To avoid Debug/Display implicitly meaning either a report or the top error, you 
 
 When you (as a library) want to give your consumer an error, don't give them an `ErTree`(it's a felony), give them a boring normal error (with `#[derive(Er)]`).
 
-You can use `.er_split()` to hand them `(MyErr, String)`. The error to match on and the report to print (they don't need Er, or the same version as you). 
+You can use `.er_split()` to hand them `(MyErr, String)`. This means that your consumer does not need 'er'.
 
 ```rust
 // Library where they might care: give em' the error and the report
@@ -306,23 +303,29 @@ Worse errors/types lead to worse logic/flow.
 
 The inner error should not dictate your error type design.
 
-It's not the user's fault when mistakes happen. There should be convenience and helpers to avoid mistakes (`.er_with(|err|)`, `ErTree` not having `Debug` / `Display`, `er_split()` etc).
+It's not the user's fault when mistakes happen. There should be helpers to avoid mistakes (`.er_with(|err|)`, `ErTree` not having `Debug` / `Display`, `er_split()` etc).
+
+## Benefits
+
+'er' does not leak itself to your consumer of your public types, this means that your consumer does not rely on having er.
+
+Simple api with examples/patterns for all cases (for humans), with do's and dont's (for agents who might like thiserror a little too much).
 
 ## Unsync / Single threaded platform
 
-If you've got a platform that uses Rc/RefCell(single threaded embassy etc) you can use `er-unsync` (you have to use the name `er`).
+If you've got a platform that uses Rc/RefCell (single threaded embassy etc) you can use `er-unsync` (name it `er` so the derives can find it).
 
 ```toml
-er = { package = "er-unsync", version = "0.9" }
+er = { package = "er-unsync", version = "0.10" }
 ```
 
 ## Docs
 
 ### Repo links (from `./er/docs/`)
 
-[Examples / Patterns](er/docs/examples.md)
+[Examples / Patterns - For humans and agents](er/docs/examples.md)
 
-[Good and bad](er/docs/good-and-bad.md)
+[Good and bad - Mostly for agents](er/docs/good-and-bad.md)
 
 [Design decisions that might seem weird](er/docs/special-design.md)
 
@@ -336,7 +339,7 @@ er = { package = "er-unsync", version = "0.9" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.9.0/er/)
+[Docs.rs](https://docs.rs/er/0.10.0/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

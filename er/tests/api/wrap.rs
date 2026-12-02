@@ -36,7 +36,7 @@ pub fn wrapped_results() {
 
 #[test]
 pub fn saved_wrap() {
-    let result = parse_wrapped("bad").er_save("request", |_| "opening preferences");
+    let result = parse_wrapped("bad").er_save("request", "opening preferences");
     let (_, report): (HandlerErr, _) = result.er_split().unwrap_err();
     assert!(report.contains("opening preferences"));
 }
@@ -44,14 +44,21 @@ pub fn saved_wrap() {
 #[test]
 pub fn fresh_conversions() {
     let wrapped: HandlerErrWrap = HandlerErr::new().into();
-    assert!(wrapped.tree.nodes.is_empty());
+    assert!(wrapped.tree.sub.is_empty());
 
     fn from_result() -> Result<(), HandlerErrWrap> {
         Err::<(), _>(HandlerErr::new())?;
         Ok(())
     }
 
-    assert!(from_result().unwrap_err().tree.nodes.is_empty());
+    assert!(from_result().unwrap_err().tree.sub.is_empty());
+
+    fn from_branch() -> Result<(), HandlerErrWrap> {
+        Err::<(), _>(HandlerErr.er_add(InnerErr))?;
+        Ok(())
+    }
+
+    assert!(from_branch().unwrap_err().er_contains::<InnerErr>());
 }
 
 #[derive(Er)]
@@ -94,12 +101,13 @@ pub fn saved_std_error() {
         )))
     };
     let (_wrapped, _): (StandardErrWrap<i32>, _) = failed()
-        .er_save("request", |_| "opening preferences")
+        .er_save("request", "opening preferences")
         .er_split()
         .unwrap_err();
 
     let tree = failed()
-        .er_save_wrap("request", |_| "opening preferences")
+        .er_tree()
+        .er_save("request", "opening preferences")
         .unwrap_err();
     assert!(tree.er_contains::<InnerErr>());
     let (_inner, report): (StandardErr<i32>, _) = tree.er_split();
@@ -114,18 +122,32 @@ pub fn std_error() {
     assert_eq!(wrapped.to_string(), expected);
 
     let tree: ErTree<RequestErr> = Err::<(), _>(Box::new(wrapped))
-        .er_with_wrap(|err| err.0.to_string())
+        .er_tree()
+        .er_with(|err| err.0.to_string())
         .unwrap_err();
     assert_eq!(tree.top.input, "85");
     assert!(tree.er_contains::<InnerErr>());
 
     let wrapped = || StandardErrWrap::from(ErTree::new(StandardErr::new(85u8), [InnerErr]));
+    let branch = ErTree::from(RequestErr::new("send")).er_add(wrapped().er_tree());
+    assert!(
+        branch
+            .er_sub()
+            .find_map(ErSub::as_branch)
+            .unwrap()
+            .er_contains::<InnerErr>()
+    );
+
     let failed = (|| -> ErTest { er_bail!(wrapped()) })().unwrap_err();
     assert!(failed.er_contains::<InnerErr>());
 
-    let saved = Err::<(), _>(wrapped()).er_save("request", |_| "sent");
+    let saved = Err::<(), _>(wrapped()).er_tree().er_save("request", "sent");
     let combined: ErResult<(), HandlerErr> = er_all!((), [saved]);
     assert!(combined.unwrap_err().er_contains::<InnerErr>());
+
+    let branch = wrapped().into_er_tree().er_add(RequestErr::new("send"));
+    let combined: ErResult<(), HandlerErr> = er_all!((), [Err::<(), _>(branch)]);
+    assert!(combined.unwrap_err().er_contains::<RequestErr>());
 
     let shared: ErSharedTree<StandardErr<u8>> = wrapped().er_share();
     assert!(shared.er_contains::<InnerErr>());
@@ -133,13 +155,15 @@ pub fn std_error() {
     let outer = Err::<(), _>(wrapped()).er(HandlerErr::new).unwrap_err();
     assert!(outer.er_contains::<StandardErrWrap<u8>>());
 
-    let _: ErResult<(), RequestErr> = Err::<(), _>(wrapped()).er_wrap(|_| "port");
-    let tree: ErTree<HandlerErr> = Box::new(wrapped()).er_wrap(HandlerErr::new);
+    let _: ErResult<(), RequestErr> = Err::<(), _>(wrapped()).er_tree().er(|_| "port");
+    let tree: ErTree<HandlerErr> = Box::new(wrapped()).er_tree().er(HandlerErr::new);
     assert!(tree.er_contains::<InnerErr>());
     let _ = Err::<(), _>(wrapped()).er_snapshot();
 
     let mut called = false;
-    let _ = Ok::<_, StandardErrWrap<u8>>(7).er_with_wrap::<HandlerErr, _>(|_| called = true);
+    let _ = Ok::<_, StandardErrWrap<u8>>(7)
+        .er_tree()
+        .er_with::<HandlerErr, _>(|_| called = true);
     assert!(!called);
 }
 
@@ -178,13 +202,24 @@ pub fn borrowed_top() {
     let text = String::from("borrowed");
     let tree = ErTree {
         top: BorrowedErr::new(&text),
-        nodes: Vec::new(),
-        saved: ErSavedList::default(),
-        #[cfg(feature = "src_locations")]
-        src_location: std::panic::Location::caller(),
+        src_location: None,
+        sub: Vec::new(),
     };
     let wrapped = BorrowedErrWrap::from(tree);
 
     let tree: ErTree<BorrowedErr<'_>> = wrapped.into();
     assert_eq!(tree.top.text, text);
+}
+
+#[test]
+pub fn wrap_preserves_self_and_deref_mut() {
+    let mut wrapped: HandlerErrWrap = HandlerErr::new().into();
+    wrapped.sub.push(ErSub::Branch(ErBranch::new(InnerErr)));
+
+    let wrapped: HandlerErrWrap = wrapped.er_save("req", "GET").er_add(InnerErr);
+    assert_eq!(wrapped.er_sub().count(), 3);
+
+    let result: Result<(), HandlerErrWrap> =
+        Err::<(), HandlerErrWrap>(HandlerErr::new().into()).er_save("req", "POST");
+    assert!(result.unwrap_err().er_report().contains("POST"));
 }

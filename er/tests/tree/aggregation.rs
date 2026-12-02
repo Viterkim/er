@@ -55,7 +55,7 @@ pub fn direct_result() {
     let failure: ErResult<(), Batch> = er_all!(Batch, backup(false));
     assert_eq!(items(&failure.unwrap_err()), [7]);
 
-    assert!(ErTree::from(Batch).er_add(backup(true)).nodes.is_empty());
+    assert!(ErTree::from(Batch).er_add(backup(true)).sub.is_empty());
     assert_eq!(items(&ErTree::from(Batch).er_add(backup(false))), [7]);
 }
 
@@ -84,7 +84,7 @@ pub fn append_mixed() {
     struct NamedItem(String, u8);
 
     let _: ErTree<Named> = er_new!("import");
-    let _: ErTree<NamedItem> = er_new!(("import", 85u8).er_save("server", "busy"));
+    let _: ErTree<NamedItem> = er_new!(("import", 85u8)).er_save("server", "busy");
     let _: ErTree<Named> = er_new!(String::from("import"));
     let _: ErTree<WithSource> = er_new!(|_| io::Error::other("source"));
     let tree: ErTree<Item> = er_new!(0u8, [Item(1), Ok::<_, Item>(7)]);
@@ -107,6 +107,29 @@ pub fn append_mixed() {
     let errors = vec![ErTree::from(Item(7)), ErTree::from(Item(8))];
     let tree = er_add!(ItemWrap::from(tree), errors);
     assert_eq!(items(&tree), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+#[test]
+pub fn append_pending() {
+    let pending = er_add!(Batch, []);
+    let pending = er_add!(pending, [Item(1), Err::<(), _>(Item(2))]);
+    let pending: ErTree<Batch> = er_add!(pending, Some(Item(3)));
+
+    assert_eq!(items(&pending), [1, 2, 3]);
+}
+
+#[test]
+pub fn append_after_save() {
+    let boxed: ErBoxError = Box::new(std::fmt::Error);
+    let saved = Err::<(), _>(boxed).er_save("request", "input").unwrap_err();
+    let branch: ErTree<ErBoxError> = saved.er_add(Item(1));
+
+    let saved = Err::<(), _>(branch)
+        .er_save("response", "output")
+        .unwrap_err();
+    let branch: ErTree<ErBoxError> = er_add!(saved, [Item(2)]);
+    assert_eq!(branch.sub.iter().filter_map(ErSub::as_saved).count(), 2);
+    assert_eq!(branch.er_sub().filter_map(ErSub::as_branch).count(), 2);
 }
 
 #[test]
@@ -141,7 +164,6 @@ pub fn no_failures() -> ErTest {
     let successes: Vec<Result<u8, Item>> = vec![Ok(7), Ok(8)];
     er_all!(parent, successes)?;
     er_all!(parent, [])?;
-    er_internal::aggregate::collect::<Batch, _, _, _, _, _>((), [Ok::<_, Item>(7)])?;
 
     let value = RefCell::new(0);
     er_all!(
@@ -207,7 +229,7 @@ pub fn mixed() {
     for reopen in [Ok(()), Err(io::Error::other("reopen failed"))] {
         let count = if reopen.is_err() { 2 } else { 1 };
         let tree = recover(ErTree::new(Item(10), [Item(11)]), reopen).unwrap_err();
-        assert_eq!(tree.nodes.len(), count);
+        assert_eq!(tree.er_sub().filter_map(ErSub::as_branch).count(), count);
     }
 }
 
@@ -219,10 +241,6 @@ pub fn collect() {
 
     assert_eq!(decode(&["7", "8"]).er_report().unwrap(), [7, 8]);
     assert!(decode(&[]).er_report().unwrap().is_empty());
-
-    let grouped: ErResult<(), Item> =
-        er_internal::aggregate::collect(|_| 9, [Err::<(), _>(Item(1))]);
-    assert_eq!(items(&grouped.unwrap_err()), [9, 1]);
 
     let parents = Cell::new(0);
     let context = |_| {
@@ -283,7 +301,7 @@ pub fn collect_all() {
     assert_eq!(decode(&["7", "8"]).er_report().unwrap(), [7, 8]);
     assert!(decode(&[]).er_report().unwrap().is_empty());
     let failed = decode(&["bad", "7", "also bad"]).unwrap_err();
-    assert_eq!(failed.nodes.len(), 2);
+    assert_eq!(failed.er_sub().filter_map(ErSub::as_branch).count(), 2);
 
     let parents = Cell::new(0);
     let context = || {

@@ -1,93 +1,215 @@
-use crate::impls::node::shared_address;
-use crate::walk::{MAX_SOURCE_HOPS, PendingError, PendingNodes};
+use crate::impls::branch::shared_address;
+use crate::walk::{
+    ErBranches, ErEvents, MAX_SOURCE_HOPS, PendingBranches, PendingError, Seen, SharedExpansions,
+};
 use crate::{
-    ErEntries, ErEntry, ErEntryKind, ErFindAll, ErNode, ErNodes, ErSources, ErSrcLocation,
+    ErBranch, ErEntry, ErEntryKind, ErFindAll, ErLevel, ErSaved, ErSources, ErSrcLocation, ErSub,
+    ErWalkItem, ErWalkTree,
 };
 use alloc::{collections::BTreeSet, vec::Vec};
-use core::error::Error;
+use core::{error::Error, fmt, marker::PhantomData, mem, ptr};
 
-impl<'a> ErEntries<'a> {
-    /// Walk this root and the errors below it, including native sources.
-    #[inline]
-    pub fn new(
-        error: &'a (dyn Error + 'static),
-        nodes: &'a [ErNode],
-        src_location: Option<ErSrcLocation>,
-    ) -> Self {
-        #[cfg(not(feature = "src_locations"))]
-        let _ = src_location;
+const MAX_SHARED_REPEATS: usize = 256;
 
-        let next_error = Some(PendingError {
-            error,
-            depth: 0,
-            sources_left: MAX_SOURCE_HOPS,
-            is_last: true,
-            #[cfg(feature = "src_locations")]
-            src_location,
-        });
-        let nodes = PendingNodes {
-            siblings: nodes,
-            parent: 0,
-            depth: 1,
+impl SharedExpansions {
+    fn omit_children(&mut self, branch: &ErBranch) -> bool {
+        let Some(address) = shared_address(branch) else {
+            return false;
         };
-
-        Self {
-            next_error,
-            nodes,
-            pending: Vec::new(),
-            next_index: 0,
-        }
-    }
-
-    #[inline]
-    fn next_node(&mut self, index: usize) -> Option<(ErEntry<'a>, bool)> {
-        if self.nodes.siblings.is_empty() {
-            self.nodes = self.pending.pop()?;
+        if self.seen.insert(address) {
+            return false;
         }
 
-        let (node, rest) = self.nodes.siblings.split_first()?;
-        let (error, sub_errors) = node.er_view();
-        let entry = ErEntry {
-            error,
-            kind: ErEntryKind::Node,
-            index,
-            parent: Some(self.nodes.parent),
-            depth: self.nodes.depth,
-            is_last: rest.is_empty(),
-            source_truncated: false,
-            #[cfg(feature = "src_locations")]
-            src_location: Some(node.src_location),
-        };
-
-        self.nodes.siblings = rest;
-        if !sub_errors.is_empty() {
-            if !rest.is_empty() {
-                self.pending.push(self.nodes);
-            }
-
-            self.nodes = PendingNodes {
-                siblings: sub_errors,
-                parent: index,
-                depth: entry.depth + 1,
-            };
+        // Small shared trees read naturally in full. A diamond can double the report at every level.
+        if self.repeats == MAX_SHARED_REPEATS {
+            return true;
         }
-
-        Some((entry, !sub_errors.is_empty()))
+        self.repeats += 1;
+        false
     }
 }
-impl<'a> Iterator for ErEntries<'a> {
-    type Item = ErEntry<'a>;
+
+#[derive(Debug)]
+struct SharedChildren;
+impl fmt::Display for SharedChildren {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[shared children shown above]")
+    }
+}
+impl Error for SharedChildren {}
+
+impl Seen {
+    fn insert(&mut self, address: usize) -> bool {
+        match self {
+            Self::Empty => {
+                *self = Self::One(address);
+                true
+            }
+            Self::One(first) => {
+                if *first == address {
+                    return false;
+                }
+                let mut set = BTreeSet::new();
+                set.insert(*first);
+                set.insert(address);
+                *self = Self::Many(set);
+                true
+            }
+            Self::Many(set) => set.insert(address),
+        }
+    }
+}
+
+impl<'a> ErWalkItem<'a> {
+    pub fn as_error(&self) -> Option<ErEntry<'a>> {
+        match self {
+            Self::Error(entry) => Some(*entry),
+            Self::Saved { .. } => None,
+        }
+    }
+
+    pub fn as_saved(&self) -> Option<&'a ErSaved> {
+        match self {
+            Self::Error(_) => None,
+            Self::Saved { saved, .. } => Some(saved),
+        }
+    }
+}
+
+impl<'a> ErWalkTree<'a> {
+    pub fn new(
+        error: &'a (dyn Error + 'static),
+        sub: &'a [ErSub],
+        location: Option<ErSrcLocation>,
+    ) -> Self {
+        Self(ErEvents::new(error, sub, location))
+    }
+
+    pub(crate) fn from_level(
+        error: &'a (dyn Error + 'static),
+        level: ErLevel<'a>,
+        location: Option<ErSrcLocation>,
+    ) -> Self {
+        Self(ErEvents::from_level(error, level, location))
+    }
+}
+impl<'a> Iterator for ErWalkTree<'a> {
+    type Item = ErWalkItem<'a>;
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let known = self.nodes.siblings.len() + usize::from(self.next_error.is_some());
+        self.0.size_hint()
+    }
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+}
+
+impl<'a> ErEvents<'a> {
+    pub fn below_level(siblings: ErLevel<'a>) -> Self {
+        Self {
+            next_error: None,
+            branches: PendingBranches {
+                siblings,
+                parent: 0,
+                depth: 1,
+            },
+            pending: Vec::new(),
+            shared: SharedExpansions::default(),
+            next_index: 0,
+            sources: false,
+        }
+    }
+
+    pub fn from_level(
+        error: &'a (dyn Error + 'static),
+        siblings: ErLevel<'a>,
+        location: Option<ErSrcLocation>,
+    ) -> Self {
+        Self {
+            sources: true,
+            next_error: Some(PendingError {
+                error,
+                checkpoint: error,
+                depth: 0,
+                parent: None,
+                sources_left: MAX_SOURCE_HOPS,
+                is_last: true,
+                src_location: location,
+            }),
+            ..Self::below_level(siblings)
+        }
+    }
+
+    pub fn new(
+        error: &'a (dyn Error + 'static),
+        sub: &'a [ErSub],
+        location: Option<ErSrcLocation>,
+    ) -> Self {
+        Self::from_level(error, ErLevel::new(sub), location)
+    }
+
+    /// Flat collections can freeze each leaf directly from the sibling slice.
+    pub(crate) fn next_snapshot_row(&mut self) -> Option<ErWalkItem<'a>> {
+        if self.next_error.is_none() && !self.shared.show_marker {
+            let mut siblings = self.branches.siblings;
+            if let Some(ErSub::Branch(branch)) = siblings.pop_front() {
+                let (error, below) = branch.stored_view();
+                if below.is_empty() {
+                    let index = self.next_index;
+                    self.next_index += 1;
+                    self.branches.siblings = siblings;
+                    let depth = self.branches.depth;
+
+                    let mut source_truncated = false;
+                    if let Some(source) = error.source() {
+                        if same_error(source, error) {
+                            source_truncated = true;
+                        } else {
+                            self.next_error = Some(PendingError {
+                                error: source,
+                                checkpoint: error,
+                                depth: depth + 1,
+                                parent: Some(index),
+                                src_location: None,
+                                is_last: true,
+                                sources_left: MAX_SOURCE_HOPS - 1,
+                            });
+                        }
+                    }
+
+                    return Some(ErWalkItem::Error(ErEntry {
+                        error,
+                        kind: ErEntryKind::Branch,
+                        index,
+                        parent: Some(self.branches.parent),
+                        depth,
+                        is_last: siblings.is_empty(),
+                        src_location: branch.src_location,
+                        source_truncated,
+                    }));
+                }
+            }
+        }
+        self.next()
+    }
+}
+impl<'a> Iterator for ErEvents<'a> {
+    type Item = ErWalkItem<'a>;
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let level = self.branches.siblings;
+        let known = level.frozen.len()
+            + level.local.len()
+            + usize::from(self.next_error.is_some())
+            + usize::from(self.shared.show_marker);
         (known, (known == 0 && self.pending.is_empty()).then_some(0))
     }
 
-    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let index = self.next_index;
-        let (mut entry, has_sub_errors, sources_left) = if let Some(next) = self.next_error.take() {
-            let root = index == 0;
+        let (mut entry, has_sub, hops, checkpoint) = if let Some(next) = self.next_error.take() {
+            let root = next.parent.is_none();
             let entry = ErEntry {
                 error: next.error,
                 kind: if root {
@@ -96,117 +218,193 @@ impl<'a> Iterator for ErEntries<'a> {
                     ErEntryKind::Source
                 },
                 index,
-                parent: index.checked_sub(1),
+                parent: next.parent,
                 depth: next.depth,
                 is_last: next.is_last,
                 source_truncated: false,
-                #[cfg(feature = "src_locations")]
                 src_location: next.src_location,
             };
-
             (
                 entry,
-                root && !self.nodes.siblings.is_empty(),
+                root && !self.branches.siblings.is_empty(),
                 next.sources_left,
+                next.checkpoint,
             )
         } else {
-            let (entry, has_sub_errors) = self.next_node(index)?;
-            (entry, has_sub_errors, MAX_SOURCE_HOPS)
+            if mem::take(&mut self.shared.show_marker) {
+                self.next_index += 1;
+                return Some(ErWalkItem::Error(ErEntry {
+                    error: &SharedChildren,
+                    kind: ErEntryKind::Branch,
+                    index,
+                    parent: Some(self.branches.parent),
+                    depth: self.branches.depth,
+                    is_last: self.branches.siblings.is_empty(),
+                    source_truncated: false,
+                    src_location: None,
+                }));
+            }
+            if self.branches.siblings.is_empty() {
+                self.branches = self.pending.pop()?;
+            }
+
+            let (item, is_last) = self.branches.siblings.pop_front_with_last()?;
+
+            let parent = self.branches.parent;
+            let depth = self.branches.depth;
+            let branch = match item {
+                ErSub::Saved(saved) => {
+                    return Some(ErWalkItem::Saved {
+                        saved,
+                        parent,
+                        depth,
+                        is_last,
+                    });
+                }
+                ErSub::Branch(branch) => branch,
+            };
+
+            let (error, mut below) = branch.stored_view();
+            if !below.frozen.is_empty() && self.shared.omit_children(branch) {
+                below.frozen = &[];
+                self.shared.show_marker = true;
+            }
+            let has_sub = self.shared.show_marker || !below.is_empty();
+            if has_sub {
+                let next = PendingBranches {
+                    siblings: below,
+                    parent: index,
+                    depth: depth + 1,
+                };
+                let rest = mem::replace(&mut self.branches, next);
+                if !is_last {
+                    self.pending.push(rest);
+                }
+            }
+            let entry = ErEntry {
+                error,
+                kind: ErEntryKind::Branch,
+                index,
+                parent: Some(parent),
+                depth,
+                is_last,
+                source_truncated: false,
+                src_location: branch.src_location,
+            };
+            let start: &(dyn Error + 'static) = error;
+            (entry, has_sub, MAX_SOURCE_HOPS, start)
         };
 
         self.next_index += 1;
-        if let Some(error) = entry.error.source() {
-            if sources_left == 0 {
+        if self.sources
+            && let Some(error) = entry.error.source()
+        {
+            // Brent's cycle check: the checkpoint moves forward after 1, 2, 4, 8.. hops, so a loop of any length
+            // comes back to it within about twice its length. The hop cap stays for a chain that's just that deep.
+            let taken = MAX_SOURCE_HOPS - hops;
+            let checkpoint = if taken.is_power_of_two() {
+                entry.error
+            } else {
+                checkpoint
+            };
+            if hops == 0 || same_error(error, checkpoint) {
                 entry.source_truncated = true;
             } else {
                 self.next_error = Some(PendingError {
                     error,
+                    checkpoint,
+                    parent: Some(index),
                     depth: entry.depth + 1,
-                    sources_left: sources_left - 1,
-                    is_last: !has_sub_errors,
-                    #[cfg(feature = "src_locations")]
+                    sources_left: hops - 1,
+                    is_last: !has_sub,
                     src_location: None,
                 });
             }
         }
 
-        Some(entry)
+        Some(ErWalkItem::Error(entry))
     }
 }
 
-impl<'a> ErNodes<'a> {
-    /// Walk these nodes and everything below them.
-    #[inline]
-    pub fn new(nodes: &'a [ErNode]) -> Self {
+impl<'a> ErBranches<'a> {
+    pub(crate) fn new(sub: &'a [ErSub]) -> Self {
+        Self::from_level(ErLevel::new(sub))
+    }
+
+    pub(crate) fn from_level(branches: ErLevel<'a>) -> Self {
         Self {
-            nodes: nodes.iter(),
+            branches,
             pending: Vec::new(),
             seen: None,
         }
     }
 
-    /// Like `new`, but a shared tree that sits under several errors only gets walked the first time. The node
-    /// holding it still shows up every time. A search for one match finds nothing new in there, and going in
-    /// again through every path doubles the work per layer of sharing.
-    #[inline]
-    pub fn once(nodes: &'a [ErNode]) -> Self {
+    #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
+    pub(crate) fn once(sub: &'a [ErSub]) -> Self {
         Self {
-            seen: Some(BTreeSet::new()),
-            ..Self::new(nodes)
+            seen: Some(Seen::Empty),
+            ..Self::new(sub)
         }
     }
 
-    #[inline]
-    fn walks_into(&mut self, node: &ErNode) -> bool {
-        let Some(seen) = &mut self.seen else {
-            return true;
-        };
-
-        shared_address(node).is_none_or(|address| seen.insert(address))
-    }
-
-    #[inline(always)]
-    fn next_with_error(&mut self) -> Option<(&'a ErNode, &'a (dyn Error + 'static))> {
-        let node = match self.nodes.next() {
-            Some(node) => node,
-            None => {
-                self.nodes = self.pending.pop()?;
-                self.nodes.next()?
+    fn next_with<T>(
+        &mut self,
+        select: impl FnOnce(&'a ErBranch, &'a (dyn Error + 'static)) -> T,
+    ) -> Option<T> {
+        let branch = loop {
+            match self.branches.pop_front() {
+                Some(ErSub::Branch(branch)) => break branch,
+                Some(ErSub::Saved(_)) => continue,
+                None => self.branches = self.pending.pop()?,
             }
         };
 
-        let (error, nodes) = node.er_view();
-        if !nodes.is_empty() && self.walks_into(node) {
-            let rest = core::mem::replace(&mut self.nodes, nodes.iter());
-            if !rest.as_slice().is_empty() {
+        let (error, mut below) = branch.stored_view();
+        if !below.frozen.is_empty()
+            && let Some(seen) = &mut self.seen
+            && shared_address(branch).is_some_and(|address| !seen.insert(address))
+        {
+            below.frozen = &[];
+        }
+        if !below.is_empty() {
+            let rest = mem::replace(&mut self.branches, below);
+            if !rest.is_empty() {
                 self.pending.push(rest);
             }
         }
 
-        Some((node, error))
+        Some(select(branch, error))
     }
 }
-impl<'a> Iterator for ErNodes<'a> {
-    type Item = &'a ErNode;
+impl<'a> Iterator for ErBranches<'a> {
+    type Item = &'a ErBranch;
 
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        self.next_with_error().map(|(node, _)| node)
-    }
-
-    // The rest of the current siblings are coming for sure, enough for collect() to skip most regrowing.
-    #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.nodes.len(), None)
+        (self.branches.branches().count(), None)
+    }
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_with(|branch, _| branch)
     }
 }
-
 impl<'a> ErSources<'a> {
     /// Follow the native source chain, starting here.
     pub const fn new(next: Option<&'a (dyn Error + 'static)>) -> Self {
         Self {
-            next,
+            cursor: next,
+            checkpoint: None,
             remaining: MAX_SOURCE_HOPS,
+            follow_source: false,
+            truncated: false,
+        }
+    }
+
+    pub(crate) fn from_root(root: &'a (dyn Error + 'static)) -> Self {
+        Self {
+            cursor: Some(root),
+            checkpoint: Some(root),
+            remaining: MAX_SOURCE_HOPS,
+            follow_source: true,
             truncated: false,
         }
     }
@@ -216,57 +414,64 @@ impl<'a> Iterator for ErSources<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let error = self.next.take()?;
-        if self.remaining == 0 {
+        let cursor = self.cursor.take()?;
+        let error = if self.follow_source {
+            cursor.source()?
+        } else {
+            cursor
+        };
+        if self.remaining == 0
+            || self
+                .checkpoint
+                .is_some_and(|checkpoint| same_error(error, checkpoint))
+        {
             self.truncated = true;
             return None;
         }
 
+        let step = MAX_SOURCE_HOPS - self.remaining + 1;
+        if self.checkpoint.is_none() || step.is_power_of_two() {
+            self.checkpoint = Some(error);
+        }
         self.remaining -= 1;
-        self.next = error.source();
+        self.cursor = Some(error);
+        self.follow_source = true;
         Some(error)
     }
 }
 
 impl<'a, T> ErFindAll<'a, T> {
     /// Find this type in the root and below, including native sources.
-    pub fn new(error: &'a (dyn Error + 'static), nodes: &'a [ErNode]) -> Self {
+    pub fn new(error: &'a (dyn Error + 'static), branches: &'a [ErSub]) -> Self {
+        Self::from_level(error, ErLevel::new(branches))
+    }
+
+    pub(crate) fn from_level(error: &'a (dyn Error + 'static), level: ErLevel<'a>) -> Self {
         Self {
-            error: Some(error),
-            yielded_error: false,
-            sources_left: MAX_SOURCE_HOPS,
-            nodes: ErNodes::new(nodes),
-            marker: core::marker::PhantomData,
+            current: Some(error),
+            sources: ErSources::new(None),
+            branches: ErBranches::from_level(level),
+            marker: PhantomData,
         }
     }
 
-    /// Like `below` for a search that stops at the first match, see `ErNodes::once`.
-    pub fn first(nodes: &'a [ErNode]) -> Self {
+    pub(crate) fn first_level(level: ErLevel<'a>) -> Self {
         Self {
-            nodes: ErNodes::once(nodes),
-            ..Self::below(nodes)
+            branches: ErBranches {
+                seen: Some(Seen::Empty),
+                ..ErBranches::from_level(level)
+            },
+            ..Self::below(&[])
         }
     }
 
-    /// Find this type in these nodes and below.
-    pub fn below(nodes: &'a [ErNode]) -> Self {
+    /// Find this type in these branches and below.
+    pub fn below(branches: &'a [ErSub]) -> Self {
         Self {
-            error: None,
-            yielded_error: true,
-            sources_left: MAX_SOURCE_HOPS,
-            nodes: ErNodes::new(nodes),
-            marker: core::marker::PhantomData,
-        }
-    }
-
-    pub fn next_source(
-        &self,
-        error: &'a (dyn Error + 'static),
-    ) -> Option<&'a (dyn Error + 'static)> {
-        if self.sources_left == 0 {
-            None
-        } else {
-            error.source()
+            current: None,
+            sources: ErSources::new(None),
+            branches: ErBranches::new(branches),
+            marker: PhantomData,
         }
     }
 }
@@ -275,27 +480,24 @@ impl<'a, T: Error + 'static> Iterator for ErFindAll<'a, T> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
-            if let Some(error) = self.error {
-                if !self.yielded_error {
-                    self.yielded_error = true;
-                    if let Some(found) = error.downcast_ref::<T>() {
-                        return Some(found);
-                    }
+            if let Some(error) = self.current.take() {
+                self.sources = ErSources::from_root(error);
+                if let Some(found) = error.downcast_ref::<T>() {
+                    return Some(found);
                 }
-
-                if let Some(source) = self.next_source(error) {
-                    self.error = Some(source);
-                    self.yielded_error = false;
-                    self.sources_left -= 1;
-                    continue;
-                }
-
-                self.error = None;
             }
 
-            self.error = Some(self.nodes.next_with_error()?.1);
-            self.yielded_error = false;
-            self.sources_left = MAX_SOURCE_HOPS;
+            if let Some(found) = self.sources.find_map(<dyn Error>::downcast_ref::<T>) {
+                return Some(found);
+            }
+
+            self.current = Some(self.branches.next_with(|_, error| error)?);
         }
     }
+}
+
+// The address alone isn't enough, an error's first field can be its source and share its address. Comparing the
+// vtable too can miss a loop when rustc duplicates a vtable, the hop cap still ends that one.
+pub fn same_error(a: &(dyn Error + 'static), b: &(dyn Error + 'static)) -> bool {
+    ptr::eq(a, b)
 }

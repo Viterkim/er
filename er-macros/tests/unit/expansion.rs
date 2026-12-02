@@ -3,17 +3,17 @@ use quote::quote;
 #[test]
 pub fn format_options() -> syn::Result<()> {
     for options in [
-        quote!(display = "first", display = "second"),
-        quote!(display_alt = "first", display_alt = "second"),
-        quote!(debug = "first", debug = "second"),
-        quote!(format = "first", format = "second"),
-        quote!(display =),
-        quote!(display_alt =),
-        quote!(display_alt = 85),
-        quote!(debug = 85),
-        quote!(display = "{unknown}"),
-        quote!(display_alt = "{unknown}"),
-        quote!(debug = "{unknown}"),
+        quote!(fmt_display = "first", fmt_display = "second"),
+        quote!(fmt_display_alt = "first", fmt_display_alt = "second"),
+        quote!(fmt_debug = "first", fmt_debug = "second"),
+        quote!(fmt = "first", fmt = "second"),
+        quote!(fmt_display =),
+        quote!(fmt_display_alt =),
+        quote!(fmt_display_alt = 85),
+        quote!(fmt_debug = 85),
+        quote!(fmt_display = "{unknown}"),
+        quote!(fmt_display_alt = "{unknown}"),
+        quote!(fmt_debug = "{unknown}"),
     ] {
         let item = syn::parse2(quote! {
             #[er(#options)]
@@ -36,7 +36,7 @@ pub fn named_positions() -> syn::Result<()> {
         "{value.0 + 1}",
     ] {
         let item = syn::parse2(quote! {
-            #[er(format = #format)]
+            #[er(fmt = #format)]
             struct Named { value: u8 }
         })?;
 
@@ -52,7 +52,7 @@ pub fn position_overflow() -> syn::Result<()> {
         "{0:9999999999999999999999999999999999999999$}",
     ] {
         let item = syn::parse2(quote! {
-            #[er(format = #format)]
+            #[er(fmt = #format)]
             struct Tuple(u8);
         })?;
 
@@ -79,27 +79,28 @@ pub fn std_error_options() -> syn::Result<()> {
 }
 
 #[test]
-pub fn no_constructors_options() -> syn::Result<()> {
+pub fn no_new_options() -> syn::Result<()> {
     for source in [
-        "#[er(no_constructors, no_constructors)] struct Data;",
-        "#[er(no_constructors = true)] struct Data;",
-        "#[er(no_constructors())] struct Data;",
+        "#[er(no_new, no_new)] struct Data;",
+        "#[er(no_new = true)] struct Data;",
+        "#[er(no_new())] struct Data;",
+        "enum Data { #[er(no_new = true)] Value }",
     ] {
         let item = syn::parse_str(source)?;
         assert!(crate::generate::expand(&item).is_err(), "{source}");
     }
-    for source in [
-        "struct Data { #[er(no_constructors)] value: u8 }",
-        "enum Data { #[er(no_constructors)] Value }",
-    ] {
-        let item = syn::parse_str(source)?;
-        let error = crate::generate::expand(&item).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "`no_constructors` goes on the struct or enum itself",
-            "{source}"
-        );
-    }
+
+    let field = syn::parse_quote!(
+        struct Data {
+            #[er(no_new)]
+            value: u8,
+        }
+    );
+    let error = crate::generate::expand(&field).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "`no_new` goes on the type or an enum variant"
+    );
     Ok(())
 }
 
@@ -131,7 +132,7 @@ pub fn source_options() -> syn::Result<()> {
         "struct Data { #[er(show_in_parent)] cause: u8 }",
         "struct Data { #[er(source, show_in_parent, show_in_parent)] cause: u8 }",
         "struct Data { #[er(source, show_in_parent = true)] cause: u8 }",
-        "struct Data { #[er(source, show_in_parent, skip)] cause: u8 }",
+        "struct Data { #[er(source, show_in_parent, fmt_skip)] cause: u8 }",
         "#[er(source)] struct Data;",
         "enum Data { #[er(source)] Failed(u8) }",
         "struct Data(#[er(source)] u8, #[er(source)] u8);",
@@ -143,6 +144,24 @@ pub fn source_options() -> syn::Result<()> {
 
     let item = syn::parse_str("struct Data(#[er(source)] std::io::Error);")?;
     assert!(crate::format::expand(&item).is_err());
+    Ok(())
+}
+
+#[test]
+pub fn source_grouping_is_deterministic() -> syn::Result<()> {
+    let tied = syn::parse_quote! {
+        enum Tied {
+            FirstA(#[er(source)] std::io::Error),
+            FirstB(#[er(source)] std::io::Error),
+            SecondA(#[er(source)] std::fmt::Error),
+            SecondB(#[er(source)] std::fmt::Error),
+        }
+    };
+    let expected = crate::generate::expand(&tied)?.to_string();
+    assert!(expected.contains("let __er_source = match self"));
+    for _ in 0..32 {
+        assert_eq!(crate::generate::expand(&tied)?.to_string(), expected);
+    }
     Ok(())
 }
 

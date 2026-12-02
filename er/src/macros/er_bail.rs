@@ -1,6 +1,6 @@
 /// Return this error now. Existing trees keep their sub errors and saved reports.
 /// Takes the same construction helpers as `.er()`, or an error you've already made.
-/// Pass sub errors as a second argument, just as with [`er_new!`](crate::er_new).
+/// Pass sub errors as a second argument. `er_bail!(tree, [cleanup])` appends to the tree before returning it.
 #[macro_export]
 macro_rules! er_bail {
     () => {
@@ -16,16 +16,17 @@ macro_rules! er_bail {
     };
     ($error:expr $(,)?) => {{
         return ::core::result::Result::Err($crate::er_internal::ErBailValue::bail(
-            (0, $crate::er_internal::ErReady), $error,
+            (0, $crate::er_internal::ErReady),
+            $error,
         ));
     }};
-    (|_| $fields:expr, $($nodes:tt)+) => {
-        $crate::__er_bail_nodes!($crate, ($crate::er_internal::factory(|()| $fields)), $($nodes)+)
+    (|_| $fields:expr, $($branches:tt)+) => {
+        $crate::__er_bail_branches!($crate, ($crate::er_internal::factory(|()| $fields)), $($branches)+)
     };
-    (|| $top:expr, $($nodes:tt)+) => {
-        $crate::__er_bail_nodes!($crate, ($crate::er_internal::ready_factory(|| $top)), $($nodes)+)
+    (|| $top:expr, $($branches:tt)+) => {
+        $crate::__er_bail_branches!($crate, ($crate::er_internal::ready_factory(|| $top)), $($branches)+)
     };
-    ($top:expr, $($nodes:tt)+) => {
-        $crate::__er_bail_nodes!($crate, $top, $($nodes)+)
+    ($top:expr, $($branches:tt)+) => {
+        $crate::__er_bail_branches!($crate, $top, $($branches)+)
     };
 }

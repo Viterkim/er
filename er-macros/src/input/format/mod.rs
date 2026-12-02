@@ -25,11 +25,6 @@ pub enum FormatBody {
     Function(ExprPath),
 }
 
-pub struct Tried<'a> {
-    pub formats: Vec<&'a FormatBody>,
-    pub default: bool,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FormatTrait {
     Display,
@@ -45,7 +40,7 @@ pub enum FormatTrait {
 
 pub struct Format {
     pub literal: LitStr,
-    pub arguments: Vec<FormatArgument>,
+    pub arguments: Vec<(FormatArgument, ArgumentUse)>,
     pub requirements: Vec<(FormatArgument, FormatTrait)>,
 }
 
@@ -53,9 +48,9 @@ pub struct Format {
 pub struct FormatArgument {
     pub field: usize,
     pub members: Vec<Member>,
-    pub optional: bool,
 }
 
+#[derive(Clone, Copy)]
 pub enum ArgumentUse {
     Value(FormatTrait),
     Count,
@@ -66,6 +61,6 @@ pub struct FormatParser<'a, 'b> {
     pub fields: &'a [Field<'b>],
     pub named_fields: HashMap<String, usize>,
     pub next_implicit: usize,
-    pub arguments: Vec<FormatArgument>,
+    pub arguments: Vec<(FormatArgument, ArgumentUse)>,
     pub requirements: Vec<(FormatArgument, FormatTrait)>,
 }

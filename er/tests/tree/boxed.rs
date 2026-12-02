@@ -59,12 +59,32 @@ pub fn with_report() {
 pub fn saved_plain_error() {
     let error = io::Error::from(io::ErrorKind::PermissionDenied);
     let (error, report) = Err::<(), _>(error)
-        .er_save("request", |_| "opening preferences")
+        .er_save("request", "opening preferences")
         .er_split()
         .unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert!(report.contains("opening preferences"));
+}
+
+#[test]
+pub fn blank_report() {
+    let cause = DriverErr(io::Error::other("device busy"));
+    let expected = cause.er_report();
+    let result = Err::<(), _>((cause, String::from(" \t\n")));
+
+    assert_eq!(result.as_ref().er_report().unwrap_err(), expected);
+    assert_eq!(result.er_report().unwrap_err(), expected);
+
+    let result = Err::<(), _>((StageErr, Some(String::new())));
+    assert!(
+        result
+            .er(OuterErr::new)
+            .unwrap_err()
+            .er_walk_tree()
+            .find_map(|item| item.as_saved())
+            .is_none()
+    );
 }
 
 #[test]
@@ -76,12 +96,15 @@ pub fn pair_presentation() {
         ))
     }
 
-    assert_eq!(failure().er_report().unwrap_err(), "driver report");
+    let (error, _) = failure().unwrap_err();
+    let raw = "driver report\r\n`- request [saved]\r\n\r\n";
+    let pair = Err::<(), _>((error, raw.to_owned()));
+    assert_eq!(pair.as_ref().er_report().unwrap_err(), raw);
+    assert_eq!(pair.er_report().unwrap_err(), raw);
 
     let saved = failure()
-        .er_save("request", |_| "opening preferences")
-        .er_save("request", |_| "opening preferences")
-        .er_save("retry", |_| "could not retry");
+        .er_save("request", "opening preferences")
+        .er_save("retry", "could not retry");
 
     let borrowed = saved.as_ref().er_report().unwrap_err();
     let (cause, report) = saved.er_split().unwrap_err();
@@ -94,7 +117,16 @@ pub fn pair_presentation() {
 
     let failed = failure();
     let snapshot = failed.as_ref().er_snapshot().unwrap_err();
-    assert_eq!(snapshot.er_entries().nth(1).unwrap().message, "no access");
+    assert_eq!(
+        snapshot
+            .rows
+            .iter()
+            .filter_map(ErSnapshotRow::as_error)
+            .nth(1)
+            .unwrap()
+            .message,
+        "no access"
+    );
 
     #[cfg(target_has_atomic = "ptr")]
     {
@@ -117,11 +149,11 @@ pub fn pair_presentation() {
 }
 
 #[test]
-pub fn erased_nodes() {
-    let node = ErTree::from(StageErr).into_er_part();
+pub fn erased_branches() {
+    let branch = ErTree::from(StageErr).into_er_branch();
     let cause = io::Error::new(io::ErrorKind::PermissionDenied, "no access");
     let boxed: ErBoxError = Box::new(DriverErr(cause));
-    let tree = ErTree::new(OuterErr, [node, boxed.into_er_part()]);
+    let tree = ErTree::new(OuterErr, [branch, boxed.into_er_branch()]);
 
     assert!(tree.er_contains::<StageErr>());
     assert!(tree.er_contains::<DriverErr>());
@@ -146,17 +178,13 @@ pub fn presentations() {
     check!(|tree| {
         let ErTree {
             top,
-            nodes,
-            saved,
-            #[cfg(feature = "src_locations")]
+            sub,
             src_location,
         } = tree;
 
         ErTree {
             top: Box::new(top) as ErBoxError,
-            nodes,
-            saved,
-            #[cfg(feature = "src_locations")]
+            sub,
             src_location,
         }
     });

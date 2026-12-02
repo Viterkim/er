@@ -30,13 +30,13 @@ pub fn success_drop() {
     );
 
     assert_eq!(calls.get(), 1);
-    assert_eq!(result.unwrap_err().nodes.len(), 1);
+    assert_eq!(result.unwrap_err().er_sub().count(), 1);
 }
 
 #[derive(Er)]
 pub struct Collision;
 impl Collision {
-    pub fn into_er_part(self) {
+    pub fn into_er_branch(self) {
         panic!("caller method selected")
     }
 }
@@ -65,13 +65,13 @@ pub fn method_collision() {
 }
 
 pub trait Relates<T> {}
-pub use Relates as __ErNodeRoot;
+pub use Relates as __ErBranchRoot;
 pub struct Token;
 
 #[derive(Er)]
 #[er(wrap(output = report))]
-pub struct Bound<T: __ErNodeRoot<Self>> {
-    #[er(skip)]
+pub struct Bound<T: __ErBranchRoot<Self>> {
+    #[er(fmt_skip)]
     pub marker: PhantomData<T>,
 }
 impl Relates<Bound<Token>> for Token {}
@@ -80,9 +80,9 @@ impl Relates<Bound<Token>> for Token {}
 #[er(wrap(output = top))]
 pub struct WhereBound<T>
 where
-    T: __ErNodeRoot<Self>,
+    T: __ErBranchRoot<Self>,
 {
-    #[er(censor)]
+    #[er(fmt_censor)]
     pub marker: PhantomData<T>,
 }
 impl Relates<WhereBound<Token>> for Token {}

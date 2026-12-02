@@ -10,7 +10,7 @@ pub struct Secret;
 #[derive(ErFormat)]
 pub struct Device {
     pub bus: u8,
-    #[er(censor)]
+    #[er(fmt_censor)]
     pub key: Secret,
 }
 
@@ -63,9 +63,9 @@ pub mod tests {
             ["bad".parse::<u8>().unwrap_err(), "bad".parse::<bool>()]
         )
         .unwrap_err();
-        assert_eq!(errors.nodes.len(), 2);
+        assert_eq!(errors.er_sub().filter_map(ErSub::as_branch).count(), 2);
         let errors = er_add!(errors, [core::fmt::Error, "bad".parse::<u16>()]);
-        assert_eq!(errors.nodes.len(), 4);
+        assert_eq!(errors.er_sub().filter_map(ErSub::as_branch).count(), 4);
 
         let values: ErResult<_, FirmwareErr> = er_try!(
             |_| Device::new(85, Secret),
@@ -79,7 +79,12 @@ pub mod tests {
         #[cfg(target_has_atomic = "ptr")]
         {
             let shared = shared_diagnostic();
-            let old = shared.nodes[0].er_find::<SharedErr>().unwrap();
+            let old = shared
+                .er_sub()
+                .find_map(ErSub::as_branch)
+                .unwrap()
+                .er_find::<SharedErr>()
+                .unwrap();
             assert!(ErShared::ptr_eq(&shared.top.device, &old.device));
         }
     }

@@ -3,7 +3,7 @@ use er::*;
 use std::{cell::Cell, fmt, panic::Location};
 
 #[derive(Er)]
-#[er(format = "invalid {value:?} @ {location}")]
+#[er(fmt = "invalid {value:?} @ {location}")]
 struct Located {
     value: String,
     #[er(src_location)]
@@ -130,7 +130,7 @@ fn helpers() {
         assert_eq!(err.top.location.file(), file!());
 
         #[cfg(feature = "src_locations")]
-        assert_eq!(err.src_location.line(), line.get());
+        assert_eq!(err.src_location.unwrap().line(), line.get());
     }
 
     #[derive(Er)]

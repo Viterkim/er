@@ -6,7 +6,7 @@ use std::fmt;
 #[derive(Er)]
 pub enum Outer {
     #[allow(deprecated)]
-    Failed(#[er(skip)] ErTree<fmt::Error>),
+    Failed(#[er(fmt_skip)] ErTree<fmt::Error>),
 }
 
 fn main() {}

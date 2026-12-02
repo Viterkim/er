@@ -2,31 +2,33 @@
 use crate::ErBoxedInput;
 use crate::impls::tree::{build_tree, with_source};
 use crate::internal::{ErWithFields, er_make_cold};
-use crate::{ErAllItem, ErAllOption, ErAllResult, ErPart};
+use crate::{
+    ErAllItem, ErAllOption, ErAllResult, ErBranch, ErFlat, ErFlatExt, ErLineError, ErLineInput,
+    ErOptionInput,
+};
 #[cfg(feature = "macros")]
 use crate::{
-    ErBail, ErBailFields, ErBailTarget, ErBuildFrom, ErErrorWithSaved, ErForm, ErFromFields,
-    ErIntoPair, ErReady, ErValueForm, ErWithSaves,
+    ErBail, ErBailFields, ErBailTarget, ErBuildFrom, ErFieldInput, ErFieldsFor, ErForm,
+    ErFromFields, ErReady, ErValueForm,
 };
 use crate::{
     ErBorrowedPresentationExt, ErBoxError, ErContextExt, ErErrorContextExt, ErErrorExt, ErInput,
-    ErMake, ErPresentationExt, ErReportError, ErResult, ErResultExt, ErSnapshot,
+    ErMake, ErPollExt, ErPresentationExt, ErReportError, ErResult, ErResultExt, ErSnapshot,
     ErSnapshotPresentationExt, ErTree, ErValueExt, IntoErSnapshot, IntoErTree, IntoErTreeRef,
 };
 #[cfg(er_unsync)]
 use alloc::boxed::Box;
 use alloc::string::String;
+
 use core::error::Error;
+#[cfg(feature = "macros")]
+use core::fmt;
+use core::task::Poll;
 
-impl<T: Into<ErBoxError>, Mode> ErErrorContextExt<Mode> for T {}
+impl<T: ErInput<Input>, Mode, Input> ErErrorContextExt<Mode, Input> for T {}
 impl<T: Into<ErBoxError>> ErErrorExt for T {}
+impl ErErrorExt for ErBranch {}
 
-#[cfg(er_unsync)]
-impl<Mode> ErErrorContextExt<Mode, ErBoxedInput> for Box<dyn Error + Send + Sync> {}
-#[cfg(er_unsync)]
-impl<Mode> ErErrorContextExt<Mode, ErBoxedInput> for Box<dyn Error + Send> {}
-#[cfg(er_unsync)]
-impl<Mode> ErErrorContextExt<Mode, ErBoxedInput> for Box<dyn Error + Sync> {}
 #[cfg(er_unsync)]
 impl ErErrorExt<ErBoxedInput> for Box<dyn Error + Send + Sync> {}
 #[cfg(er_unsync)]
@@ -37,6 +39,7 @@ impl ErErrorExt<ErBoxedInput> for Box<dyn Error + Sync> {}
 impl<T, E: ErInput<Input>, Mode, Input> ErContextExt<Mode, Input> for Result<T, E> {
     type Ok = T;
 
+    #[inline]
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<T, A>
     where
@@ -44,15 +47,14 @@ impl<T, E: ErInput<Input>, Mode, Input> ErContextExt<Mode, Input> for Result<T, 
     {
         match self {
             Ok(value) => Ok(value),
-            // Plain data is cheap to build right here. A String conversion or a closure isn't, and building it in
-            // every caller made them too big to inline into each other: successful calls ran 2.6 times slower.
-            // `ErMake::COLD` tells them apart at compile time.
-            Err(source) if !er_make_cold(&error) => Err(with_source(error.er_make(), source)),
+            Err(source) if !er_make_cold(&error) => {
+                let branch = source.into_er_input();
+                Err(with_source(error.er_make(), branch))
+            }
             Err(source) => Err(context(error, source)),
         }
     }
 }
-/// Builds the error and its tree in one cold call, see `.er()` on a Result.
 #[cold]
 #[inline(never)]
 #[track_caller]
@@ -63,10 +65,10 @@ pub fn context<A, Mode, Input>(
 where
     A: Error + 'static,
 {
-    build_tree(error.er_make(), source)
+    let branch = source.into_er_input();
+    build_tree(error.er_make(), branch)
 }
 
-/// `.er_with()` building the error and its tree in one cold call.
 #[cold]
 #[inline(never)]
 #[track_caller]
@@ -81,7 +83,6 @@ where
     build_tree(error, source)
 }
 
-/// `.er_with_tree()` building the error and its tree in one cold call.
 #[cold]
 #[inline(never)]
 #[track_caller]
@@ -103,7 +104,41 @@ fn missing<A, Mode>(error: impl ErMake<A, Mode>) -> ErTree<A>
 where
     A: Error + 'static,
 {
-    error.er_make().into_tree()
+    ErTree::from_top(error.er_make())
+}
+
+impl<T, E: ErInput<Input>, Mode, Input> ErPollExt<Mode, Input> for Poll<Result<T, E>> {
+    type Ready<A> = ErResult<T, A>;
+
+    #[inline]
+    #[track_caller]
+    fn er<A>(self, error: impl ErMake<A, Mode>) -> Poll<ErResult<T, A>>
+    where
+        A: Error + 'static,
+    {
+        match self {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(value)) => Poll::Ready(Ok(value)),
+            Poll::Ready(err @ Err(_)) => Poll::Ready(err.er(error)),
+        }
+    }
+}
+impl<T, E: ErInput<Input>, Mode, Input> ErPollExt<Mode, Input> for Poll<Option<Result<T, E>>> {
+    type Ready<A> = Option<ErResult<T, A>>;
+
+    #[inline]
+    #[track_caller]
+    fn er<A>(self, error: impl ErMake<A, Mode>) -> Poll<Option<ErResult<T, A>>>
+    where
+        A: Error + 'static,
+    {
+        match self {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(Ok(value))) => Poll::Ready(Some(Ok(value))),
+            Poll::Ready(Some(err @ Err(_))) => Poll::Ready(Some(err.er(error))),
+        }
+    }
 }
 
 impl<T, E: ErInput<Input>, Input> ErResultExt<Input> for Result<T, E> {
@@ -130,6 +165,29 @@ impl<T, E: IntoErTree> ErPresentationExt for Result<T, E> {
         match self {
             Ok(value) => Ok(value),
             Err(error) => Err(error.into_er_tree()),
+        }
+    }
+
+    // A match on purpose, a closure would cut off the caller's line for a type that builds its tree right here.
+    #[track_caller]
+    fn er_report<Input>(self) -> Result<T, String>
+    where
+        E::Error: ErReportError<Input>,
+    {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.into_er_tree().er_report()),
+        }
+    }
+
+    #[track_caller]
+    fn er_snapshot<Input>(self) -> Result<T, ErSnapshot>
+    where
+        E::Error: ErReportError<Input>,
+    {
+        match self {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.into_er_tree().er_snapshot()),
         }
     }
 }
@@ -187,6 +245,7 @@ impl<'a, T, E: IntoErTreeRef<'a>> ErBorrowedPresentationExt<'a> for Result<T, E>
 impl<T, Mode> ErContextExt<Mode> for Option<T> {
     type Ok = T;
 
+    #[inline]
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<T, A>
     where
@@ -194,9 +253,112 @@ impl<T, Mode> ErContextExt<Mode> for Option<T> {
     {
         match self {
             Some(value) => Ok(value),
-            // Same split as on a Result.
-            None if !er_make_cold(&error) => Err(error.er_make().into_tree()),
+            None if !er_make_cold(&error) => Err(ErTree::from_top(error.er_make())),
             None => Err(missing(error)),
+        }
+    }
+}
+
+impl<T, E1: ErInput<I1>, E2: ErInput<I2>, I1, I2> ErFlatExt<(I1, I2)>
+    for Result<Result<T, E1>, E2>
+{
+    type Flat = Result<T, ErBranch>;
+
+    #[inline]
+    #[track_caller]
+    fn er_flat(self) -> Result<T, ErBranch> {
+        match self {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(inner)) => Err(inner.into_er_input()),
+            Err(outer) => Err(outer.into_er_input()),
+        }
+    }
+}
+impl<T, E: ErInput<Input>, Input> ErFlatExt<ErOptionInput<Input>> for Result<Option<T>, E> {
+    type Flat = ErFlat<T>;
+
+    #[inline]
+    #[track_caller]
+    fn er_flat(self) -> ErFlat<T> {
+        let result = match self {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => Err(None),
+            Err(error) => Err(Some(error.into_er_input())),
+        };
+        ErFlat { result }
+    }
+}
+impl<E: ErInput<Input>, Input> ErFlatExt<ErLineInput<Input>> for Result<(), ErLineError<E>> {
+    type Flat = Result<(), ErBranch>;
+
+    #[inline]
+    #[track_caller]
+    fn er_flat(self) -> Result<(), ErBranch> {
+        match self {
+            Ok(value) => Ok(value),
+            Err(ErLineError::Format(error)) => Err(error.into_er_input()),
+            Err(ErLineError::Callback(error)) => Err(error.into_er_input()),
+        }
+    }
+}
+impl<T, E: ErInput<Input>, Input> ErFlatExt<Input> for Option<Result<T, E>> {
+    type Flat = ErFlat<T>;
+
+    #[inline]
+    #[track_caller]
+    fn er_flat(self) -> ErFlat<T> {
+        let result = match self {
+            Some(Ok(value)) => Ok(value),
+            None => Err(None),
+            Some(Err(error)) => Err(Some(error.into_er_input())),
+        };
+        ErFlat { result }
+    }
+}
+impl<T, E: ErInput<Input>, Input> ErFlatExt<Input> for ErFlat<Result<T, E>> {
+    type Flat = ErFlat<T>;
+
+    #[inline]
+    #[track_caller]
+    fn er_flat(self) -> ErFlat<T> {
+        let result = match self.result {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(inner)) => Err(Some(inner.into_er_input())),
+            Err(outer) => Err(outer),
+        };
+        ErFlat { result }
+    }
+}
+
+impl<T> ErFlatExt for ErFlat<Option<T>> {
+    type Flat = ErFlat<T>;
+
+    #[inline]
+    fn er_flat(self) -> ErFlat<T> {
+        let result = match self.result {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => Err(None),
+            Err(outer) => Err(outer),
+        };
+        ErFlat { result }
+    }
+}
+
+impl<T, Mode> ErContextExt<Mode> for ErFlat<T> {
+    type Ok = T;
+
+    #[inline]
+    #[track_caller]
+    fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<T, A>
+    where
+        A: Error + 'static,
+    {
+        match self.result {
+            Ok(value) => Ok(value),
+            Err(None) if !er_make_cold(&error) => Err(ErTree::from_top(error.er_make())),
+            Err(None) => Err(missing(error)),
+            Err(Some(source)) if !er_make_cold(&error) => Err(with_source(error.er_make(), source)),
+            Err(Some(source)) => Err(context(error, source)),
         }
     }
 }
@@ -216,20 +378,6 @@ impl<T, F: FnOnce() -> E, E: Into<T>> ErBail<T, (ErReady,)> for F {
     }
 }
 #[cfg(feature = "macros")]
-impl<E: Error + 'static> ErBail<(E, String), ErIntoPair> for E {
-    #[track_caller]
-    fn er_bail(self) -> (E, String) {
-        ErTree::from(self).into()
-    }
-}
-#[cfg(feature = "macros")]
-impl<F: FnOnce() -> E, E: Error + 'static> ErBail<(E, String), (ErIntoPair,)> for F {
-    #[track_caller]
-    fn er_bail(self) -> (E, String) {
-        ErTree::from(self()).into()
-    }
-}
-#[cfg(feature = "macros")]
 impl<T, F, P, Form: ErForm> ErBail<T, (Form,)> for F
 where
     T: ErBailTarget + From<ErTree<T::Error>>,
@@ -243,7 +391,7 @@ where
 }
 
 #[cfg(feature = "macros")]
-impl<T, P: core::fmt::Debug, Form: ErValueForm> ErBail<T, ((Form,),)> for P
+impl<T, P: fmt::Debug, Form: ErValueForm> ErBail<T, ((Form,),)> for P
 where
     T: ErBailTarget + From<ErTree<T::Error>>,
     T::Error: Error + ErFromFields<P, Form> + 'static,
@@ -258,6 +406,7 @@ where
 #[cfg(feature = "macros")]
 impl<T, P, Form: ErForm> ErBailFields<T, Form> for P
 where
+    ErFieldInput<P>: ErFieldsFor<T::Error, Form>,
     T: ErBailTarget + From<ErTree<T::Error>>,
     T::Error: Error + ErBuildFrom<P, Form> + 'static,
 {
@@ -268,38 +417,11 @@ where
     }
 }
 
-#[cfg(feature = "macros")]
-impl<T, P, Form: ErForm> ErBail<T, (ErWithSaves, Form)> for ErErrorWithSaved<P>
-where
-    T: ErBailTarget + From<ErTree<T::Error>>,
-    T::Error: Error + ErBuildFrom<P, Form> + 'static,
-{
-    #[cold]
-    #[inline(never)]
-    #[track_caller]
-    fn er_bail(self) -> T {
-        self.build::<T::Error, Form>().into_tree().into()
-    }
-}
-#[cfg(feature = "macros")]
-impl<T, P, Form: ErForm> ErBailFields<T, (ErWithSaves, Form)> for ErErrorWithSaved<P>
-where
-    T: ErBailTarget + From<ErTree<T::Error>>,
-    T::Error: Error + ErBuildFrom<P, Form> + 'static,
-{
-    #[cold]
-    #[inline(never)]
-    #[track_caller]
-    fn er_bail_fields(self) -> T {
-        self.build::<T::Error, Form>().into_tree().into()
-    }
-}
-
 impl<T, E: ErInput<Input>, Input> ErAllItem<(ErAllResult, Input)> for Result<T, E> {
     type Ok = T;
 
     #[track_caller]
-    fn er_all_item(self) -> Result<T, ErPart> {
+    fn er_all_item(self) -> Result<T, ErBranch> {
         match self {
             Ok(value) => Ok(value),
             Err(error) => Err(error.into_er_input()),
@@ -314,7 +436,7 @@ where
     type Ok = &'a T;
 
     #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErPart> {
+    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
         self.as_ref().er_all_item()
     }
 }
@@ -325,7 +447,7 @@ where
     type Ok = &'a T;
 
     #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErPart> {
+    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
         (&*self).er_all_item()
     }
 }
@@ -333,7 +455,7 @@ impl<T: ErAllItem<Mode>, Mode> ErAllItem<(ErAllOption, Mode)> for Option<T> {
     type Ok = Option<T::Ok>;
 
     #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErPart> {
+    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
         match self {
             Some(item) => item.er_all_item().map(Some),
             None => Ok(None),
@@ -347,7 +469,7 @@ where
     type Ok = Option<<&'a T as ErAllItem<Mode>>::Ok>;
 
     #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErPart> {
+    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
         self.as_ref().er_all_item()
     }
 }
@@ -358,7 +480,7 @@ where
     type Ok = Option<<&'a T as ErAllItem<Mode>>::Ok>;
 
     #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErPart> {
+    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
         (&*self).er_all_item()
     }
 }
@@ -367,7 +489,7 @@ impl<E: ErInput<Input>, Input> ErAllItem<Input> for E {
     const ALWAYS_ERROR: bool = true;
 
     #[track_caller]
-    fn er_all_item(self) -> Result<(), ErPart> {
+    fn er_all_item(self) -> Result<(), ErBranch> {
         Err(self.into_er_input())
     }
 }

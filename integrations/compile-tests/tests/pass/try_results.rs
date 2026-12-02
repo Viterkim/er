@@ -23,5 +23,5 @@ pub fn main() {
     );
     let error = error.unwrap_err();
     assert_eq!(error.top.input, "bad");
-    assert_eq!(error.nodes.len(), 2);
+    assert_eq!(error.er_sub().count(), 2);
 }

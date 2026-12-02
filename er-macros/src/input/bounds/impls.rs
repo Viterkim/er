@@ -2,7 +2,10 @@ use super::{BoundSyntax, FormatBounds};
 use crate::names::plain;
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::HashSet;
-use syn::{Ident, Type};
+use syn::{
+    Ident, Type,
+    visit::{self, Visit},
+};
 
 impl<'a, 'out> FormatBounds<'a, 'out> {
     pub fn new(
@@ -21,7 +24,7 @@ impl<'a, 'out> FormatBounds<'a, 'out> {
         }
     }
 }
-impl<'a> syn::visit::Visit<'a> for FormatBounds<'a, '_> {
+impl<'a> Visit<'a> for FormatBounds<'a, '_> {
     fn visit_type(&mut self, ty: &'a Type) {
         if !self.keep_type_bound
             && let Type::Path(path) = ty
@@ -36,7 +39,7 @@ impl<'a> syn::visit::Visit<'a> for FormatBounds<'a, '_> {
             // like std's derives. That also holds up when it turns out to be someone else's type.
             if is_qualified_self(&path.path, self.name) {
                 self.recursive = true;
-                syn::visit::visit_type(self, ty);
+                visit::visit_type(self, ty);
                 return;
             }
         }
@@ -49,7 +52,6 @@ impl<'a> syn::visit::Visit<'a> for FormatBounds<'a, '_> {
             || matches!(ty, Type::FnPtr(_) | Type::Ptr(_) | Type::TraitObject(_))
             || matches!(ty, Type::Path(path) if path.qself.is_some());
 
-        // Each type gets its own flags, but shares the collected bounds.
         let mut nested = FormatBounds::new(
             self.name,
             self.parameters,
@@ -58,7 +60,7 @@ impl<'a> syn::visit::Visit<'a> for FormatBounds<'a, '_> {
         );
         match ty {
             Type::Verbatim(tokens) => nested.uses_parameters = mentions(tokens, self.parameters),
-            _ => syn::visit::visit_type(&mut nested, ty),
+            _ => visit::visit_type(&mut nested, ty),
         }
 
         if !nested.recursive {
@@ -82,7 +84,7 @@ impl<'a> syn::visit::Visit<'a> for FormatBounds<'a, '_> {
     }
 
     fn visit_macro(&mut self, mac: &'a syn::Macro) {
-        syn::visit::visit_path(self, &mac.path);
+        visit::visit_path(self, &mac.path);
         self.uses_parameters |= mentions(&mac.tokens, self.parameters);
     }
 
@@ -91,12 +93,18 @@ impl<'a> syn::visit::Visit<'a> for FormatBounds<'a, '_> {
             syn::Expr::Verbatim(tokens) => {
                 self.uses_parameters |= mentions(tokens, self.parameters)
             }
-            _ => syn::visit::visit_expr(self, expr),
+            _ => visit::visit_expr(self, expr),
         }
     }
 }
 
-impl<'a> syn::visit::Visit<'a> for BoundSyntax {
+impl<'a> Visit<'a> for BoundSyntax {
+    fn visit_ident(&mut self, ident: &'a Ident) {
+        if ident == "$crate" {
+            self.opaque = true;
+        }
+    }
+
     fn visit_macro(&mut self, _: &'a syn::Macro) {
         self.opaque = true;
     }
@@ -104,14 +112,14 @@ impl<'a> syn::visit::Visit<'a> for BoundSyntax {
     fn visit_type(&mut self, ty: &'a Type) {
         match ty {
             Type::Verbatim(_) => self.opaque = true,
-            _ => syn::visit::visit_type(self, ty),
+            _ => visit::visit_type(self, ty),
         }
     }
 
     fn visit_expr(&mut self, expr: &'a syn::Expr) {
         match expr {
             syn::Expr::Verbatim(_) => self.opaque = true,
-            _ => syn::visit::visit_expr(self, expr),
+            _ => visit::visit_expr(self, expr),
         }
     }
 }

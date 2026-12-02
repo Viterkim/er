@@ -1,6 +1,5 @@
 use super::{
     ArgumentUse, Format, FormatArgument, FormatBody, FormatParser, FormatTrait, Formats, Output,
-    Tried,
 };
 use crate::fields::option_inner;
 use crate::input::attrs::{FormatOptions, FormatValue};
@@ -20,43 +19,25 @@ impl Formats {
         })
     }
 
-    pub fn tried(&self, output: Output) -> Tried<'_> {
-        let order = match output {
-            Output::Display => [&None, &self.display, &self.shared],
-            Output::DisplayAlt => [&self.display_alt, &self.display, &self.shared],
-            Output::Debug => [&None, &self.debug, &self.shared],
-        };
-        let mut formats = Vec::new();
-
-        for body in order.into_iter().flatten() {
-            formats.push(body);
-
-            let always = match body {
-                FormatBody::Template(format) => !format.optional(),
-                FormatBody::Function(_) => true,
-            };
-            if always {
-                return Tried {
-                    formats,
-                    default: false,
-                };
-            }
-        }
-
-        Tried {
-            formats,
-            default: true,
+    /// The format this output prints with, `None` for the default shape.
+    pub fn pick(&self, output: Output) -> Option<&FormatBody> {
+        match output {
+            Output::Display => self.display.as_ref().or(self.shared.as_ref()),
+            Output::DisplayAlt => self
+                .display_alt
+                .as_ref()
+                .or(self.display.as_ref())
+                .or(self.shared.as_ref()),
+            Output::Debug => self.debug.as_ref().or(self.shared.as_ref()),
         }
     }
 
-    pub fn templates(&self) -> impl Iterator<Item = &Format> {
-        [&self.shared, &self.display, &self.display_alt, &self.debug]
-            .into_iter()
-            .flatten()
-            .filter_map(|body| match body {
-                FormatBody::Template(format) => Some(format),
-                FormatBody::Function(_) => None,
-            })
+    pub fn outputs(&self) -> &'static [Output] {
+        if self.display_alt.is_some() {
+            &[Output::Display, Output::DisplayAlt, Output::Debug]
+        } else {
+            &[Output::Display, Output::Debug]
+        }
     }
 }
 
@@ -156,10 +137,6 @@ impl Format {
             requirements,
         })
     }
-
-    pub fn optional(&self) -> bool {
-        self.arguments.iter().any(|argument| argument.optional)
-    }
 }
 
 impl FormatParser<'_, '_> {
@@ -224,14 +201,10 @@ impl FormatParser<'_, '_> {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        Ok(FormatArgument {
-            field,
-            members,
-            optional: false,
-        })
+        Ok(FormatArgument { field, members })
     }
 
-    pub fn argument(&mut self, mut argument: FormatArgument, usage: ArgumentUse) -> Result<usize> {
+    pub fn argument(&mut self, argument: FormatArgument, usage: ArgumentUse) -> Result<usize> {
         let field_index = argument.field;
         let field = self.fields.get(field_index).ok_or_else(|| {
             Error::new(
@@ -247,7 +220,9 @@ impl FormatParser<'_, '_> {
                 None => field_index.to_string(),
             };
             let message = if field.options.mode == FieldMode::Skip {
-                format!("`{name}` has `skip` on it, take it out of the format or drop the `skip`")
+                format!(
+                    "`{name}` has `fmt_skip` on it, take it out of the format or drop the `fmt_skip`"
+                )
             } else {
                 format!("censored field `{name}` cannot set width or precision")
             };
@@ -259,9 +234,22 @@ impl FormatParser<'_, '_> {
             ArgumentUse::Value(_) => true,
             ArgumentUse::Count => false,
         };
-        argument.optional = inside
+        if inside
             && field.options.mode == FieldMode::Normal
-            && option_inner(&field.item.ty).is_some();
+            && option_inner(&field.item.ty).is_some()
+        {
+            let name = match &field.item.ident {
+                Some(name) => plain(name),
+                None => field_index.to_string(),
+            };
+            return Err(Error::new(
+                self.span,
+                format!(
+                    "`{name}` is an Option, a template can't print what's inside it. Print it with `{{{name}:?}}`, or \
+                     write the message in a function with `fmt = describe`"
+                ),
+            ));
+        }
 
         match usage {
             ArgumentUse::Value(format) => {
@@ -273,7 +261,7 @@ impl FormatParser<'_, '_> {
         }
 
         let argument_position = self.arguments.len();
-        self.arguments.push(argument);
+        self.arguments.push((argument, usage));
         Ok(argument_position)
     }
 
@@ -347,7 +335,6 @@ impl FormatParser<'_, '_> {
                     FormatArgument {
                         field: field_index,
                         members: Vec::new(),
-                        optional: false,
                     },
                     ArgumentUse::Count,
                 )?;
@@ -400,7 +387,6 @@ impl FormatParser<'_, '_> {
                 FormatArgument {
                     field: field_index,
                     members: Vec::new(),
-                    optional: false,
                 },
                 ArgumentUse::Count,
             )?;

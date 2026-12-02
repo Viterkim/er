@@ -1,7 +1,7 @@
 use crate::{ErLineError, lines::Lines};
 use core::{error::Error, fmt};
 
-impl<E: fmt::Display> fmt::Display for ErLineError<E> {
+impl<E> fmt::Display for ErLineError<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Format(_) => formatter.write_str("could not format the error report"),
@@ -26,7 +26,6 @@ impl<F: FnMut(&str) -> Result<(), E>, E> fmt::Write for Lines<F, E> {
 
         for part in text.split_inclusive('\n') {
             if let Some(line) = part.strip_suffix('\n') {
-                // A whole line in one piece goes straight out, only a line split over writes needs the buffer.
                 let emitted = if self.buffer.is_empty() {
                     (self.emit)(line.strip_suffix('\r').unwrap_or(line))
                 } else {
