@@ -4,9 +4,10 @@ use crate::impls::saved;
 use crate::internal::caller_location;
 use crate::lines;
 use crate::{
-    ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErFindAll, ErInput, ErLineError,
-    ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree, ErTreeContext, ErWalkTree,
-    ErWithFields, InternalReport, IntoErBranch, IntoErTree, IntoErTreeRef,
+    ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErFindAll, ErInput, ErInputMut,
+    ErLineError, ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree, ErTreeContext,
+    ErWalkTree, ErWithFields, ErWithMutFields, InternalReport, IntoErBranch, IntoErTree,
+    IntoErTreeRef,
 };
 use crate::{ErLevel, ErSub, ErValue};
 use alloc::{boxed::Box, string::String, vec::Vec};
@@ -108,6 +109,20 @@ impl<E> ErTree<E> {
         A: Error + 'static,
     {
         let error = fields.er_with_fields(&self.top);
+        self.with_top(error)
+    }
+
+    /// Like `.er_with()`, but borrows `&mut E` so you can `.take()` fields out of the old top.
+    #[track_caller]
+    pub fn er_with_mut<A, Mode>(
+        mut self,
+        fields: impl ErWithMutFields<E, A, <Self as ErTreeContext<Mode>>::Fields>,
+    ) -> ErTree<A>
+    where
+        Self: ErTreeContext<Mode>,
+        A: Error + 'static,
+    {
+        let error = fields.er_with_mut_fields(&mut self.top);
         self.with_top(error)
     }
 
@@ -326,6 +341,11 @@ impl<E: Error + Into<ErBoxError> + 'static> IntoErBranch for ErTree<E> {
         ErTree::into_er_branch(self)
     }
 }
+impl<E: Error + Into<ErBoxError> + 'static> ErInputMut for ErTree<E> {
+    fn er_input_error_mut(&mut self) -> &mut E {
+        &mut self.top
+    }
+}
 
 macro_rules! boxed_top {
     ($top:ty) => {
@@ -339,6 +359,11 @@ macro_rules! boxed_top {
             #[inline]
             fn into_er_branch(self) -> ErBranch {
                 self.into_branch(|top| top)
+            }
+        }
+        impl ErInputMut<ErBoxedInput> for ErTree<$top> {
+            fn er_input_error_mut(&mut self) -> &mut Self::Error {
+                &mut self.top
             }
         }
     };
@@ -360,7 +385,6 @@ where
     build_tree(top, source)
 }
 
-/// The body of `with_source`, for a cold function that builds the error too and shouldn't pay for a second call.
 /// The body of `with_source`, for a cold function that builds the error too and shouldn't pay for a second call.
 #[inline(always)]
 #[track_caller]

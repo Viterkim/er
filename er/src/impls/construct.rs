@@ -5,7 +5,7 @@ use crate::{
 };
 use crate::{
     ErBuildFrom, ErDefaults, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErFromFields, ErMake,
-    ErReady, ErValFields, ErValueForm, ErWhole, ErWithFields,
+    ErReady, ErValFields, ErValueForm, ErWhole, ErWithFields, ErWithMutFields,
 };
 
 #[cfg(feature = "macros")]
@@ -239,6 +239,20 @@ where
     #[inline]
     #[track_caller]
     fn er_with_fields(self, error: &E) -> A {
+        A::er_build_from(self(error))
+    }
+}
+impl<E: ?Sized, A, Input, F, Form: ErForm> ErWithMutFields<E, A, Form> for F
+where
+    F: FnOnce(&mut E) -> Input,
+    ErFieldInput<Input>: ErFieldsFor<A, Form>,
+    A: ErBuildFrom<Input, Form>,
+{
+    type Input = Input;
+
+    #[inline]
+    #[track_caller]
+    fn er_with_mut_fields(self, error: &mut E) -> A {
         A::er_build_from(self(error))
     }
 }

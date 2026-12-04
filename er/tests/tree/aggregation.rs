@@ -269,7 +269,7 @@ pub fn short_collection() {
     }
 
     let result: ErResult<First, Batch> = [Ok(7), Err(Item(1))].into_iter().er_collect(());
-    assert!(result.is_err());
+    assert!(result.is_ok());
 }
 
 #[test]

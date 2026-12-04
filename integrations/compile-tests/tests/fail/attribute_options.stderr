@@ -40,13 +40,13 @@ error: the type takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `cra
 34 | #[er(wrapp)]
    |      ^^^^^
 
-error: a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug` or `no_new`, field options go on a field and `wrap` or `crate` on the enum
+error: a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`, field options go on a field and `wrap` or `crate` on the enum
   --> tests/fail/attribute_options.rs:40:10
    |
 40 |     #[er(fmt_censor)]
    |          ^^^^^^^^^^
 
-error: a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug` or `no_new`, field options go on a field and `wrap` or `crate` on the enum
+error: a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`, field options go on a field and `wrap` or `crate` on the enum
   --> tests/fail/attribute_options.rs:47:10
    |
 47 |     #[er(bogus)]

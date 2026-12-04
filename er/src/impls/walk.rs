@@ -106,28 +106,12 @@ impl<'a> Iterator for ErWalkTree<'a> {
 }
 
 impl<'a> ErEvents<'a> {
-    pub fn below_level(siblings: ErLevel<'a>) -> Self {
-        Self {
-            next_error: None,
-            branches: PendingBranches {
-                siblings,
-                parent: 0,
-                depth: 1,
-            },
-            pending: Vec::new(),
-            shared: SharedExpansions::default(),
-            next_index: 0,
-            sources: false,
-        }
-    }
-
     pub fn from_level(
         error: &'a (dyn Error + 'static),
         siblings: ErLevel<'a>,
         location: Option<ErSrcLocation>,
     ) -> Self {
         Self {
-            sources: true,
             next_error: Some(PendingError {
                 error,
                 checkpoint: error,
@@ -137,7 +121,14 @@ impl<'a> ErEvents<'a> {
                 is_last: true,
                 src_location: location,
             }),
-            ..Self::below_level(siblings)
+            branches: PendingBranches {
+                siblings,
+                parent: 0,
+                depth: 1,
+            },
+            pending: Vec::new(),
+            shared: SharedExpansions::default(),
+            next_index: 0,
         }
     }
 
@@ -296,9 +287,7 @@ impl<'a> Iterator for ErEvents<'a> {
         };
 
         self.next_index += 1;
-        if self.sources
-            && let Some(error) = entry.error.source()
-        {
+        if let Some(error) = entry.error.source() {
             // Brent's cycle check: the checkpoint moves forward after 1, 2, 4, 8.. hops, so a loop of any length
             // comes back to it within about twice its length. The hop cap stays for a chain that's just that deep.
             let taken = MAX_SOURCE_HOPS - hops;
@@ -335,14 +324,15 @@ impl<'a> ErBranches<'a> {
         Self {
             branches,
             pending: Vec::new(),
-            seen: None,
+            shared: SharedExpansions::default(),
+            once: false,
         }
     }
 
     #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
     pub(crate) fn once(sub: &'a [ErSub]) -> Self {
         Self {
-            seen: Some(Seen::Empty),
+            once: true,
             ..Self::new(sub)
         }
     }
@@ -360,11 +350,15 @@ impl<'a> ErBranches<'a> {
         };
 
         let (error, mut below) = branch.stored_view();
-        if !below.frozen.is_empty()
-            && let Some(seen) = &mut self.seen
-            && shared_address(branch).is_some_and(|address| !seen.insert(address))
-        {
-            below.frozen = &[];
+        if !below.frozen.is_empty() {
+            let skip = if self.once {
+                shared_address(branch).is_some_and(|address| !self.shared.seen.insert(address))
+            } else {
+                self.shared.omit_children(branch)
+            };
+            if skip {
+                below.frozen = &[];
+            }
         }
         if !below.is_empty() {
             let rest = mem::replace(&mut self.branches, below);
@@ -458,7 +452,7 @@ impl<'a, T> ErFindAll<'a, T> {
     pub(crate) fn first_level(level: ErLevel<'a>) -> Self {
         Self {
             branches: ErBranches {
-                seen: Some(Seen::Empty),
+                once: true,
                 ..ErBranches::from_level(level)
             },
             ..Self::below(&[])

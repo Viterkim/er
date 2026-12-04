@@ -336,6 +336,55 @@ pub fn er_with() {
 }
 
 #[test]
+pub fn er_with_mut() {
+    struct Recovery(u32);
+
+    #[derive(Er)]
+    #[er(wrap)]
+    struct InnerErr {
+        #[er(fmt_skip)]
+        recovery: Option<Recovery>,
+    }
+
+    #[derive(Er)]
+    #[er(wrap(output = report, std_error))]
+    struct StdInnerErr {
+        #[er(fmt_skip)]
+        recovery: Option<Recovery>,
+    }
+
+    #[derive(Er)]
+    struct OuterErr {
+        #[er(fmt_skip)]
+        recovery: Option<Recovery>,
+    }
+
+    let tree: ErResult<(), InnerErr> = Err(er_new!(InnerErr::new(Recovery(1))));
+    let tree: ErResult<(), OuterErr> = tree.er_with_mut(|err| err.recovery.take());
+    assert_eq!(tree.unwrap_err().top.recovery.unwrap().0, 1);
+
+    let plain: ErTree<OuterErr> = InnerErr::new(Recovery(2)).er_with_mut(|err| err.recovery.take());
+    assert_eq!(plain.top.recovery.unwrap().0, 2);
+
+    let pair = (InnerErr::new(Recovery(3)), String::from("report"));
+    let pair: ErTree<OuterErr> = pair.er_with_mut(|err| err.recovery.take());
+    assert_eq!(pair.top.recovery.unwrap().0, 3);
+
+    let saved: ErResult<(), OuterErr> = Err(InnerErr::new(Recovery(4)))
+        .er_save("extra", "kept")
+        .er_with_mut(|err| err.recovery.take());
+    assert_eq!(saved.unwrap_err().top.recovery.unwrap().0, 4);
+
+    let wrap: Result<(), InnerErrWrap> = Err(InnerErr::new(Recovery(5)).into());
+    let wrap: ErResult<(), OuterErr> = wrap.er_with_mut(|err| err.recovery.take());
+    assert_eq!(wrap.unwrap_err().top.recovery.unwrap().0, 5);
+
+    let std_wrap: StdInnerErrWrap = StdInnerErr::new(Recovery(6)).into();
+    let std_wrap: ErTree<OuterErr> = std_wrap.er_with_mut(|err| err.recovery.take());
+    assert_eq!(std_wrap.top.recovery.unwrap().0, 6);
+}
+
+#[test]
 pub fn er_with_tree() {
     let calls = Cell::new(0);
     let ok: ErResult<u8, ParentErr> = Ok(7);
@@ -493,7 +542,7 @@ pub fn panic_field() {
 
     let from_string: Box<dyn std::any::Any + Send> = Box::new(String::from("owned"));
     assert_eq!(
-        ErPanic::from(&*from_string).message.as_deref(),
+        ErPanic::from(&from_string).message.as_deref(),
         Some("owned")
     );
     assert_eq!(ErPanic::from(from_string).message.as_deref(), Some("owned"));

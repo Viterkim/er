@@ -1,7 +1,7 @@
 use crate::impls::saved::ErOwnedFailure;
 use crate::{
-    ErBranch, ErFields, ErFromFields, ErMainError, ErMainFailure, ErReportError, ErTree,
-    IntoErBranch, IntoErTree,
+    ErBranch, ErFields, ErFromFields, ErInputMut, ErMainError, ErMainFailure, ErReportError,
+    ErTree, IntoErBranch, IntoErTree,
 };
 use core::{error::Error, fmt};
 
@@ -47,6 +47,14 @@ where
 
     fn into_er_branch(self) -> ErBranch {
         self.tree.into_er_branch()
+    }
+}
+impl<E, Input> ErInputMut<Input> for ErMainFailure<E>
+where
+    ErTree<E>: ErInputMut<Input>,
+{
+    fn er_input_error_mut(&mut self) -> &mut Self::Error {
+        self.tree.er_input_error_mut()
     }
 }
 

@@ -33,11 +33,13 @@ pub fn expand(item: &DeriveInput) -> Result<TokenStream> {
     let mut bindings = Vec::new();
     let formatting = implementations(&input, &formatter, &mut bindings);
 
-    let needs_fields = input
-        .cases
-        .iter()
-        .flat_map(|case| &case.fields)
-        .any(|field| field.options.default.is_some() || field.options.src_location);
+    let needs_fields = input.cases.iter().any(|case| {
+        case.default_variant
+            || case
+                .fields
+                .iter()
+                .any(|field| field.options.default.is_some() || field.options.src_location)
+    });
     let (constructor_impls, constructors) =
         construct::implementations(&input, needs_fields, &mut bindings)?;
     let shields = shield_bindings(&bindings);

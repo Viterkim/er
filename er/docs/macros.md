@@ -27,7 +27,7 @@ ModeErr::unknown("turbo");
 
 The arguments follow field order. Here `"settings"` becomes a `String`, and `85` gets its type from `account`. You can add `#[er(exact)]` on a field if you want it to take its exact type without `Into`.
 
-With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, while `new` still takes all fields.
+With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, while `new` still takes all fields. Putting `#[er(default)]` on an enum variant lets `.er(..)` and `er_bail!(..)` build that variant the same way.
 
 `#[er(src_location)]` fills a `Location` for you, even with the `src_locations` feature off. `.er(..)`, `new` and `er_bail!` all fill it with the line you called them from.
 

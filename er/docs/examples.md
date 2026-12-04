@@ -12,7 +12,7 @@ Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
 Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
 
-For owned values or a lookup like `user.name()` you sohuld use a closure: `.er(|_| (path, user.name()))`.
+For values that aren't `Copy` or a lookup like `user.name()`, use a closure: `.er(|_| (a, b))` or `.er(|_| (path, user.name()))`.
 
 The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
@@ -101,6 +101,19 @@ pub fn read_mode(input: Option<&str>) -> ErResult<&str, ModeErr> {
 }
 ```
 
+When most failures in an enum use the same variant, put `#[er(default)]` on it so you don't have to write the variant name on every `.er(..)` or `er_bail!(..)`:
+
+```rust
+#[derive(Er)]
+pub enum EncodeErr {
+    #[er(default)]
+    Failed(&'static str),
+    TooLarge { bytes: usize, limit: usize },
+}
+
+validate(msg).er("invalid message")?;
+```
+
 ## Use the previous error
 
 If you need something from the old error, `.er_with()` lets you look at it and still keep it in the tree.
@@ -124,7 +137,7 @@ pub fn analyze() -> ErResult<(), AnalyzeErr> {
 }
 ```
 
-If it's non Copy (`String` or `PathBuf` etc) you can ofc always just clone.
+If it's non Copy (`String` or `PathBuf` etc) you can ofc always just clone. If you want to move something out without cloning (like `.take()` on an `Option`), use `.er_with_mut(|err| err.data.take())`.
 
 There's also `.er_with_tree()` if you need something from the tree:
 
@@ -255,7 +268,7 @@ pub fn read_config(path: &Path) -> ErResult<String, ReadConfigErr> {
 
 You don't need `ReadConfigErr::new(...)`, `path.to_path_buf()`, `String::from(...)`, or a turbofish since the return type already names `ReadConfigErr`. Same helpers work with `.er_with()` and `.er_val()`.
 
-Copy values like `&Path` or `&str` go straight in and only convert on failure. For owned values or lookups like `user.name()`, use a closure `.er(|_| (path, user.name()))` so they only run on failure.
+Copy values like `&Path` or `&str` go straight in and only convert on failure. For values that aren't `Copy` or lookups like `user.name()`, use a closure `.er(|_| (a, b))` so they only run on failure.
 
 You still get `new(...)` if you want to build it directly, or `.er(|| MyTypeErr { a, b })`.
 
@@ -471,7 +484,7 @@ pub fn read_with_fallback(path: &Path, fallback: &Path) -> ErResult<String, Read
 }
 ```
 
-If you have multiple errors and you want to add them to a previous one you can use `er_add!()` and they can even have different types (it drops oks like `er_all!()`):
+If you have multiple errors and you want to add them to a previous one you can use `er_add!()` and they can even have different types (it drops `Ok`s and `None`s like `er_all!()`):
 
 ```rust
 error = er_add!(error, [first_error, second_error]);
@@ -876,7 +889,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0100-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0101-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

@@ -21,6 +21,7 @@ pub struct Case<'a> {
     pub fields: Vec<Field<'a>>,
     pub formats: Formats,
     pub constructors: Constructors<'a>,
+    pub default_variant: bool,
 }
 
 #[derive(Clone, Copy)]

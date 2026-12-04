@@ -3,10 +3,17 @@ use crate::fields::{FieldValue, option_inner, with_fields};
 use crate::input::{Case, Constructors, Field, Input, attrs::FieldDefault, format::FormatBody};
 use crate::names::{binding, is_snake_case, plain, shield_bindings, snake_case};
 use proc_macro2::{Delimiter, Group, Span, TokenStream};
-use quote::{ToTokens, format_ident, quote};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use std::collections::HashSet;
+use syn::spanned::Spanned as _;
 use syn::visit_mut::VisitMut as _;
 use syn::{GenericParam, Generics, Ident, Path};
+
+struct DefaultCase<'a> {
+    case: &'a Case<'a>,
+    method: Ident,
+    arguments: Vec<Ident>,
+}
 
 pub fn implementations(
     input: &Input<'_>,
@@ -18,9 +25,14 @@ pub fn implementations(
     }
 
     let mut field_names = Vec::new();
-    let mut methods = methods(input, &mut field_names)?;
+    let (mut methods, default_case) = methods(input, &mut field_names)?;
     let (mut defaults, fields) = if with_fields {
-        from_fields(input, &input.options.er_path, &field_names, bindings)
+        from_fields(
+            input,
+            &input.options.er_path,
+            default_case.as_ref(),
+            bindings,
+        )
     } else {
         (TokenStream::new(), TokenStream::new())
     };
@@ -35,7 +47,10 @@ pub fn implementations(
     Ok((defaults, TokenStream::new()))
 }
 
-pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<TokenStream> {
+fn methods<'a>(
+    input: &'a Input<'a>,
+    bindings: &mut Vec<Ident>,
+) -> syn::Result<(TokenStream, Option<DefaultCase<'a>>)> {
     let name = &input.item.ident;
     let (impl_generics, type_generics, where_clause) = input.item.generics.split_for_impl();
     let variants: HashSet<_> = input
@@ -45,6 +60,7 @@ pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<Toke
         .collect();
     let mut methods = TokenStream::new();
     let mut method_names = HashSet::with_capacity(variants.len());
+    let mut default_case = None;
     let must_use = quote!(#[must_use]);
     let into = quote!(::core::convert::Into);
 
@@ -107,7 +123,8 @@ pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<Toke
 
         let tracking = caller_tracking(case);
         let body = with_fields(case, target, &values);
-        bindings.extend(arguments.into_iter().flatten());
+        let case_arguments: Vec<_> = arguments.into_iter().flatten().collect();
+        bindings.extend(case_arguments.iter().cloned());
         let wide = (parameters.len() > 7).then(|| quote!(#[allow(clippy::too_many_arguments)]));
 
         methods.extend(quote! {
@@ -119,17 +136,30 @@ pub fn methods(input: &Input<'_>, bindings: &mut Vec<Ident>) -> syn::Result<Toke
                 #body
             }
         });
+
+        if matches!(case.constructors, Constructors::TypeVisibility)
+            && (case.variant.is_none() || case.default_variant)
+        {
+            default_case = Some(DefaultCase {
+                case,
+                method,
+                arguments: case_arguments,
+            });
+        }
     }
 
     if methods.is_empty() {
-        return Ok(TokenStream::new());
+        return Ok((TokenStream::new(), default_case));
     }
 
     let methods = Group::new(Delimiter::Brace, methods);
-    Ok(quote! {
-        #[automatically_derived]
-        impl #impl_generics #name #type_generics #where_clause #methods
-    })
+    Ok((
+        quote! {
+            #[automatically_derived]
+            impl #impl_generics #name #type_generics #where_clause #methods
+        },
+        default_case,
+    ))
 }
 
 fn argument_name(input: &Input<'_>, case: &Case<'_>, index: usize, field: &Field<'_>) -> Ident {
@@ -151,23 +181,18 @@ fn argument_name(input: &Input<'_>, case: &Case<'_>, index: usize, field: &Field
     }
 }
 
-pub fn from_fields(
+fn from_fields(
     input: &Input<'_>,
     er_path: &Path,
-    arguments: &[Ident],
+    default_case: Option<&DefaultCase<'_>>,
     bindings: &mut Vec<Ident>,
 ) -> (TokenStream, TokenStream) {
-    let Some(case) = input.cases.first().filter(|case| {
-        case.variant.is_none()
-            && match case.constructors {
-                Constructors::TypeVisibility => true,
-                Constructors::Restricted(_)
-                | Constructors::NonExhaustive
-                | Constructors::Disabled => false,
-            }
-    }) else {
+    let Some(default_case) = default_case else {
         return (TokenStream::new(), TokenStream::new());
     };
+    let case = default_case.case;
+    let method = &default_case.method;
+    let arguments = &default_case.arguments;
 
     let name = &input.item.ident;
     let mut generics = input.item.generics.clone();
@@ -204,7 +229,7 @@ pub fn from_fields(
             #[inline]
             #tracking
             fn er_from_fields(#pattern: #payload) -> Self {
-                Self::new(#(#arguments),*)
+                Self::#method(#(#arguments),*)
             }
         }
     };
@@ -351,7 +376,9 @@ pub fn tuple_input<T: ToTokens>(items: &[T]) -> TokenStream {
 
 fn default_value(default: &FieldDefault, ty: &syn::Type) -> TokenStream {
     match default {
-        FieldDefault::Trait => quote!(<#ty as ::core::default::Default>::default()),
+        FieldDefault::Trait => {
+            quote_spanned!(ty.span()=> <#ty as ::core::default::Default>::default())
+        }
         FieldDefault::Expression(expression @ (syn::Expr::Lit(_) | syn::Expr::Path(_))) => {
             quote!(#expression)
         }
@@ -431,7 +458,7 @@ fn from_some_defaults(
     for &(_, field) in omitted {
         if matches!(field.options.default, Some(FieldDefault::Trait)) {
             let ty = &field.item.ty;
-            bounds.push(quote!(#ty: ::core::default::Default));
+            bounds.push(quote_spanned!(ty.span()=> #ty: ::core::default::Default));
         }
     }
 

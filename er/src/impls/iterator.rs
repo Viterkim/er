@@ -52,8 +52,6 @@ fn collect_until_error<T, E: ErInput<Input>, Input, C: FromIterator<T>>(
         .fuse()
         .collect();
 
-    // A collection can finish early. We still need the first error from the rest.
-    let failure = failure.or_else(|| remaining.find_map(Result::err).map(convert));
     match failure {
         Some(branch) => {
             drop(values);
@@ -98,13 +96,22 @@ where
         A: Error + 'static,
     {
         let mut remaining = self.fuse();
-        match collect_until_error(&mut remaining) {
-            Ok(values) => {
-                drop(remaining);
-                drop(error);
-                Ok(values)
-            }
-            Err(branch) => Err(collect_all_failed(branch, remaining, error)),
-        }
+        let collected = collect_until_error(&mut remaining);
+
+        let failure = match collected {
+            Ok(values) => match remaining.find_map(Result::err) {
+                Some(failure) => {
+                    drop(values);
+                    failure.into_er_input()
+                }
+                None => {
+                    drop(error);
+                    return Ok(values);
+                }
+            },
+            Err(branch) => branch,
+        };
+
+        Err(collect_all_failed(failure, remaining, error))
     }
 }

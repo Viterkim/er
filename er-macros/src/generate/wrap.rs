@@ -70,8 +70,17 @@ pub fn expand(
 
     let item_kind = binding(&branch_names, "__ErItemKind");
     let conversion = if options.std_error {
+        let source = (options.output == Some(WrapOutput::Top)).then(|| {
+            quote! {
+                fn source(&self) -> ::core::option::Option<&(dyn ::core::error::Error + 'static)> {
+                    ::core::error::Error::source(&self.tree.top)
+                }
+            }
+        });
         quote! {
-            impl #root_impl ::core::error::Error for #wrap #type_generics #root_where {}
+            impl #root_impl ::core::error::Error for #wrap #type_generics #root_where {
+                #source
+            }
         }
     } else {
         quote! {
@@ -93,6 +102,11 @@ pub fn expand(
                     #er_path::IntoErBranch::into_er_branch(#tree)
                 }
             }
+            impl #branch_impl #er_path::er_internal::ErInputMut for #wrap #type_generics #branch_where {
+                fn er_input_error_mut(&mut self) -> &mut #stored {
+                    &mut self.tree.top
+                }
+            }
             impl #branch_impl #er_path::IntoErBranch for #alloc::boxed::Box<#wrap #type_generics> #branch_where {
                 type Error = #stored;
 
@@ -103,6 +117,11 @@ pub fn expand(
                 #[track_caller]
                 fn into_er_branch(self) -> #er_path::ErBranch {
                     #er_path::IntoErBranch::into_er_branch(*self)
+                }
+            }
+            impl #branch_impl #er_path::er_internal::ErInputMut for #alloc::boxed::Box<#wrap #type_generics> #branch_where {
+                fn er_input_error_mut(&mut self) -> &mut #stored {
+                    &mut self.tree.top
                 }
             }
         }
@@ -144,6 +163,15 @@ pub fn expand(
                     #new_top: ::core::error::Error + 'static,
                 {
                     #er_path::IntoErTree::er_with(self, #top)
+                }
+
+                /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the old top.
+                #[track_caller]
+                pub fn er_with_mut<#new_top, #mode>(self, #top: impl #er_path::er_internal::ErWithMutFields<#branch_root, #new_top, #mode>) -> #er_path::ErTree<#new_top>
+                where
+                    #new_top: ::core::error::Error + 'static,
+                {
+                    #er_path::IntoErTree::er_with_mut(self, #top)
                 }
             }
         }

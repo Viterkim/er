@@ -6,10 +6,10 @@ use crate::render::not_yours;
 use crate::impls::saved;
 use crate::impls::snapshot::TraceCache;
 use crate::{
-    ErBoxError, ErBranch, ErErrorExt, ErPresentationExt, ErReady, ErReportText, ErResult,
-    ErResultSaveExt, ErSaveExt, ErSaveInput, ErSaveRef, ErSaved, ErSavedKind, ErSavedResult,
-    ErSavedSnapshot, ErSavedTree, ErSnapshot, ErTree, ErWithReport, ErWithSaves, InternalReport,
-    IntoErBranch, IntoErSnapshot, IntoErTree,
+    ErBoxError, ErBranch, ErErrorExt, ErInputMut, ErPresentationExt, ErReady, ErReportText,
+    ErResult, ErResultSaveExt, ErSaveExt, ErSaveInput, ErSaveRef, ErSaved, ErSavedKind,
+    ErSavedResult, ErSavedSnapshot, ErSavedTree, ErSnapshot, ErTree, ErWithReport, ErWithSaves,
+    InternalReport, IntoErBranch, IntoErSnapshot, IntoErTree,
 };
 use crate::{ErBoxedInput, ErReportError};
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
@@ -436,6 +436,11 @@ impl<E: Error + Into<ErBoxError> + 'static, R: ErReportText> IntoErBranch<ErWith
         )
     }
 }
+impl<E: Error + Into<ErBoxError> + 'static, R: ErReportText> ErInputMut<ErWithReport> for (E, R) {
+    fn er_input_error_mut(&mut self) -> &mut E {
+        &mut self.0
+    }
+}
 macro_rules! boxed_report {
     ($error:ty) => {
         impl<R: ErReportText> IntoErBranch<ErWithReport<$error>> for ($error, R) {
@@ -452,6 +457,11 @@ macro_rules! boxed_report {
                     type_name::<$error>(),
                     self.1.into_er_report_string(),
                 )
+            }
+        }
+        impl<R: ErReportText> ErInputMut<ErWithReport<$error>> for ($error, R) {
+            fn er_input_error_mut(&mut self) -> &mut Self::Error {
+                &mut self.0
             }
         }
     };
@@ -929,6 +939,11 @@ impl<E: IntoErBranch<Input>, Input> IntoErBranch<Input> for ErSavedResult<E> {
         branch
     }
 }
+impl<E: ErInputMut<Input>, Input> ErInputMut<Input> for ErSavedResult<E> {
+    fn er_input_error_mut(&mut self) -> &mut E::Error {
+        self.value.er_input_error_mut()
+    }
+}
 
 impl<E: Error> ErSaveExt<ErReady> for E {
     type Output = ErTree<E>;
@@ -1042,6 +1057,13 @@ fn write_short_trace(text: &str, formatter: &mut impl fmt::Write) -> fmt::Result
     let mut caller_dropped = false;
     let mut below_app = true;
     for (index, symbol) in symbols.iter().enumerate().rev() {
+        // Same cut as a panic's short backtrace. Thread starts and CRT frames below it don't look like std.
+        if runtime_start.is_some_and(|start| start < index) {
+            keep[index] = false;
+            caller_dropped = true;
+            continue;
+        }
+
         let name = symbol.name;
         let mut files = symbol.at.iter().filter_map(|at| trace_file(at)).peekable();
         let resolved = files.peek().is_some();
@@ -1072,8 +1094,7 @@ fn write_short_trace(text: &str, formatter: &mut impl fmt::Write) -> fmt::Result
             || matches!(
                 name,
                 "main" | "_start" | "__libc_start_main" | "start_thread" | "__clone"
-            )
-            || name == "<unknown>" && runtime_start.is_some_and(|start| start < index);
+            );
 
         let trim_tail = below_app && (resolved || runtime || shim);
         keep[index] = application || !(er_frame || shim && caller_dropped || trim_tail);

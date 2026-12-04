@@ -23,6 +23,11 @@ impl From<&(dyn Any + Send)> for ErPanic {
         Self { message }
     }
 }
+impl From<&Box<dyn Any + Send>> for ErPanic {
+    fn from(payload: &Box<dyn Any + Send>) -> Self {
+        Self::from(&**payload)
+    }
+}
 impl fmt::Display for ErPanic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.message {
