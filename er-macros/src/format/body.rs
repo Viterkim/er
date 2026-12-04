@@ -365,8 +365,11 @@ pub fn field_value(
     }
 
     if case.variant.is_some() {
-        let local = &field_locals[index];
-        quote_spanned!(field.item.ty.span()=> *#local)
+        // Point a missing Debug or Display at the field, like the struct path does.
+        let span = field.item.ty.span();
+        let mut local = field_locals[index].clone();
+        local.set_span(local.span().located_at(span));
+        quote_spanned!(span=> *#local)
     } else {
         let member = match &field.item.ident {
             Some(name) => Member::Named(name.clone()),

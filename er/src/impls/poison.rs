@@ -1,56 +1,55 @@
 use crate::impls::saved::ErSaveFailure;
-use crate::{ErBranch, ErErrorExt, ErPoisonInput, ErSaveExt, ErSaveInput, ErSaved, IntoErBranch};
+use crate::{
+    ErBranch, ErErrorExt, ErInputMut, ErPoisonInput, ErSaveExt, ErSaveInput, ErSaved, IntoErBranch,
+};
 use alloc::string::String;
-use std::sync::{MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    MutexGuard, PoisonError, RwLockReadGuard, RwLockWriteGuard, TryLockError, WaitTimeoutResult,
+};
 
-// std's own `PoisonError<()>` goes in the tree instead of the one holding the guard, which drops and unlocks when
-// `into_er_branch` returns.
-#[cfg_attr(feature = "src_locations", track_caller)]
-fn poisoned() -> ErBranch {
-    ErBranch::at_caller(PoisonError::new(()))
+fn poisoned<G>(_: PoisonError<G>) -> PoisonError<()> {
+    PoisonError::new(())
 }
 
-impl<'a, T: ?Sized> IntoErBranch<ErPoisonInput> for PoisonError<MutexGuard<'a, T>> {
-    type Error = Self;
-
-    fn er_error(&self) -> &Self {
-        self
-    }
-
-    #[cfg_attr(feature = "src_locations", track_caller)]
-    fn into_er_branch(self) -> ErBranch {
-        poisoned()
+fn try_lock<G>(error: TryLockError<G>) -> TryLockError<()> {
+    match error {
+        TryLockError::Poisoned(_) => TryLockError::Poisoned(PoisonError::new(())),
+        TryLockError::WouldBlock => TryLockError::WouldBlock,
     }
 }
-impl<'a, T: ?Sized> ErErrorExt<ErPoisonInput> for PoisonError<MutexGuard<'a, T>> {}
 
-impl<'a, T: ?Sized> IntoErBranch<ErPoisonInput> for PoisonError<RwLockReadGuard<'a, T>> {
-    type Error = Self;
+macro_rules! guard_error {
+    ($error:ty, $unlock:ident) => {
+        impl<'a, T: ?Sized> IntoErBranch<ErPoisonInput> for $error {
+            type Error = Self;
 
-    fn er_error(&self) -> &Self {
-        self
-    }
+            fn er_error(&self) -> &Self {
+                self
+            }
 
-    #[cfg_attr(feature = "src_locations", track_caller)]
-    fn into_er_branch(self) -> ErBranch {
-        poisoned()
-    }
+            #[cfg_attr(feature = "src_locations", track_caller)]
+            fn into_er_branch(self) -> ErBranch {
+                ErBranch::at_caller($unlock(self))
+            }
+        }
+        impl<'a, T: ?Sized> ErErrorExt<ErPoisonInput> for $error {}
+        impl<'a, T: ?Sized> ErInputMut<ErPoisonInput> for $error {
+            fn er_input_error_mut(&mut self) -> &mut Self {
+                self
+            }
+        }
+    };
 }
-impl<'a, T: ?Sized> ErErrorExt<ErPoisonInput> for PoisonError<RwLockReadGuard<'a, T>> {}
-
-impl<'a, T: ?Sized> IntoErBranch<ErPoisonInput> for PoisonError<RwLockWriteGuard<'a, T>> {
-    type Error = Self;
-
-    fn er_error(&self) -> &Self {
-        self
-    }
-
-    #[cfg_attr(feature = "src_locations", track_caller)]
-    fn into_er_branch(self) -> ErBranch {
-        poisoned()
-    }
-}
-impl<'a, T: ?Sized> ErErrorExt<ErPoisonInput> for PoisonError<RwLockWriteGuard<'a, T>> {}
+guard_error!(PoisonError<MutexGuard<'a, T>>, poisoned);
+guard_error!(PoisonError<RwLockReadGuard<'a, T>>, poisoned);
+guard_error!(PoisonError<RwLockWriteGuard<'a, T>>, poisoned);
+guard_error!(
+    PoisonError<(MutexGuard<'a, T>, WaitTimeoutResult)>,
+    poisoned
+);
+guard_error!(TryLockError<MutexGuard<'a, T>>, try_lock);
+guard_error!(TryLockError<RwLockReadGuard<'a, T>>, try_lock);
+guard_error!(TryLockError<RwLockWriteGuard<'a, T>>, try_lock);
 
 // The ordinary save accepts every Error, including non-Send top errors. A guard also
 // matches this mode, so an unqualified raw save can't silently store the guard.

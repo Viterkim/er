@@ -8,12 +8,6 @@ pub enum ErLineError<E> {
     Callback(E),
 }
 
-pub struct Lines<F, E> {
-    pub buffer: String,
-    pub emit: F,
-    pub error: Option<E>,
-}
-
 /// Only formats once, no line endings.
 pub fn for_each_line(
     value: &(impl fmt::Display + ?Sized),
@@ -34,23 +28,19 @@ pub fn for_each_line(
 /// Like `for_each_line()`, but the callback can fail.
 pub fn try_for_each_line<E>(
     value: &(impl fmt::Display + ?Sized),
-    emit: impl FnMut(&str) -> Result<(), E>,
+    mut emit: impl FnMut(&str) -> Result<(), E>,
 ) -> Result<(), ErLineError<E>> {
-    let mut writer = Lines {
-        buffer: String::new(),
-        emit,
-        error: None,
-    };
+    let mut text = String::new();
+    let rendered = fmt::write(&mut text, format_args!("{value}"));
 
-    let rendered = fmt::write(&mut writer, format_args!("{value}"));
-    if let Some(e) = writer.error {
-        return Err(ErLineError::Callback(e));
+    for part in text.split_inclusive('\n') {
+        let line = match part.strip_suffix('\n') {
+            Some(line) => line.strip_suffix('\r').unwrap_or(line),
+            None if rendered.is_err() => break,
+            None => part,
+        };
+        emit(line).map_err(ErLineError::Callback)?;
     }
 
-    rendered.map_err(ErLineError::Format)?;
-    if !writer.buffer.is_empty() {
-        (writer.emit)(&writer.buffer).map_err(ErLineError::Callback)?;
-    }
-
-    Ok(())
+    rendered.map_err(ErLineError::Format)
 }

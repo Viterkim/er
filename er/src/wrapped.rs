@@ -28,7 +28,13 @@ pub trait ErWrappedItem {
 
 // The macros pass an unsuffixed 0. Rust infers u8 for ordinary inputs and defaults to
 // i32 when both impls fit a std_error Wrap. This lets later code infer the input type.
+// Without its own message, a bad item reports `{integer}` as the culprit.
 #[cfg(feature = "macros")]
+#[diagnostic::on_unimplemented(
+    message = "can't add a `{T}` as a sub error",
+    label = "needs an error, a tree, or a Result or Option of one",
+    note = "turn a plain value like `Err(85)` into your own error first with `.er_val(|v| v)`"
+)]
 pub trait ErAggregateItem<T, Mode> {
     type Ok;
     const ALWAYS_ERROR: bool;
@@ -71,6 +77,11 @@ impl<T: ErWrappedItem> ErWrappedFallback for ErMacroItem<T, ()> {
 }
 
 #[cfg(feature = "macros")]
+#[diagnostic::on_unimplemented(
+    message = "can't add the items of `{I}` as sub errors",
+    label = "each item needs to be an error, a tree, or a Result or Option of one",
+    note = "turn a plain value like `Err(85)` into your own error first with `.er_val(|v| v)`"
+)]
 pub trait ErAggregateAdd<I, Mode> {
     #[track_caller]
     fn add(self, branches: &mut Vec<ErSub>, items: I);

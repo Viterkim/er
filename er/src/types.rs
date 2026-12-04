@@ -28,6 +28,8 @@ pub struct ErShared<T: ?Sized> {
 }
 
 /// A shared, cloneable tree you can attach below other errors with `.er()`, `er_add!` or `er_all!`.
+///
+/// Its clones all see the same tree, so `.er_add()` and `.er_split()` can't change or take it apart. Put it under your own error first, `shared.er(ctx).er_add(..)`.
 #[cfg_attr(not(er_unsync), doc = "Uses Arc, so the target needs pointer atomics.")]
 #[cfg_attr(er_unsync, doc = "Uses Rc.")]
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
@@ -77,6 +79,7 @@ pub(crate) enum ErValueStorage {
 pub struct ErBranch {
     pub error: ErValue,
     pub src_location: Option<ErSrcLocation>,
+    /// Only what got added here. A branch holding a shared tree also has that tree's sub errors, `.er_sub()` gives you both.
     pub sub: Vec<ErSub>,
 }
 

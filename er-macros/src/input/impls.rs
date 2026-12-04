@@ -106,8 +106,9 @@ impl<'a> Case<'a> {
         format: &attrs::FormatOptions,
         type_names: &HashSet<String>,
         no_new: bool,
+        default_variant: bool,
     ) -> syn::Result<Self> {
-        let (variant, attrs) = match variant {
+        let (variant_ident, attrs) = match variant {
             Some(variant) => (Some(&variant.ident), variant.attrs.as_slice()),
             None => (None, item.attrs.as_slice()),
         };
@@ -119,11 +120,29 @@ impl<'a> Case<'a> {
                 .is_some_and(|ident| plain(ident) == "non_exhaustive")
         }) {
             Constructors::NonExhaustive
-        } else if variant.is_none() && matches!(item.vis, Visibility::Public(_)) {
+        } else if variant_ident.is_none() && matches!(item.vis, Visibility::Public(_)) {
             Constructors::for_public_struct(shape)
         } else {
             Constructors::TypeVisibility
         };
+
+        if default_variant {
+            let reason = match constructors {
+                Constructors::TypeVisibility | Constructors::Restricted(_) => None,
+                Constructors::Disabled => Some("`#[er(no_new)]` turns off the constructor"),
+                Constructors::NonExhaustive => {
+                    Some("er skips the constructor on this `#[non_exhaustive]` variant")
+                }
+            };
+            if let Some(reason) = reason {
+                return Err(syn::Error::new_spanned(
+                    variant,
+                    format!(
+                        "`#[er(default)]` on a variant needs a generated constructor, but {reason}"
+                    ),
+                ));
+            }
+        }
 
         let mut fields = Vec::with_capacity(shape.len());
         for item in shape {
@@ -157,7 +176,7 @@ impl<'a> Case<'a> {
         // The shorthand leaves defaults out from the end. A required field after one would shift into its
         // place the day that default goes away, and with the same type nothing would say so.
         let mut arguments = fields.iter().filter(|field| !field.options.src_location);
-        if variant.is_none()
+        if (variant_ident.is_none() || default_variant)
             && arguments.any(|field| field.options.default.is_some())
             && let Some(field) = arguments.find(|field| field.options.default.is_none())
         {
@@ -167,17 +186,18 @@ impl<'a> Case<'a> {
             ));
         }
 
-        if variant.is_some()
+        if variant_ident.is_some()
+            && !default_variant
             && let Some(field) = fields.iter().find(|field| field.options.default.is_some())
         {
             return Err(syn::Error::new_spanned(
                 field.item,
-                "`default` only works on struct fields, an enum variant always takes every field",
+                "`default` only works on struct fields or a `#[er(default)]` enum variant",
             ));
         }
 
         let formats = Formats::parse(format, &fields)?;
-        if variant.is_some() {
+        if variant_ident.is_some() {
             let mut use_default = false;
             for &output in formats.outputs() {
                 match formats.pick(output) {
@@ -199,12 +219,13 @@ impl<'a> Case<'a> {
         }
 
         Ok(Self {
-            variant,
+            variant: variant_ident,
             attrs,
             shape,
             fields,
             formats,
             constructors,
+            default_variant,
         })
     }
 }
@@ -236,6 +257,7 @@ impl<'a> Input<'a> {
                 &options.format,
                 &type_names,
                 options.no_new,
+                false,
             )?],
             Data::Enum(data) => {
                 if let Some(attrs::FormatValue::Literal(literal)) = &options.format.shared {
@@ -246,8 +268,22 @@ impl<'a> Input<'a> {
                 }
 
                 let mut cases = Vec::with_capacity(data.variants.len());
+                let mut has_default = false;
                 for variant in &data.variants {
-                    let (mut format, skip_constructors) = attrs::variant(&variant.attrs)?;
+                    let attrs::VariantOptions {
+                        mut format,
+                        no_new: skip_constructors,
+                        default: default_variant,
+                    } = attrs::variant(&variant.attrs)?;
+                    if default_variant {
+                        if has_default {
+                            return Err(syn::Error::new_spanned(
+                                variant,
+                                "only one variant can be `default`, pick one and take `default` off the rest",
+                            ));
+                        }
+                        has_default = true;
+                    }
                     if format.shared.is_none() {
                         format.display = format.display.or_else(|| options.format.display.clone());
                         format.debug = format.debug.or_else(|| options.format.debug.clone());
@@ -264,6 +300,7 @@ impl<'a> Input<'a> {
                         &format,
                         &type_names,
                         options.no_new || skip_constructors,
+                        default_variant,
                     )?;
                     cases.push(case);
                 }

@@ -5,8 +5,8 @@ use crate::impls::{
 use crate::walk::ErBranches;
 use crate::{
     ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErErrorExt, ErFindAll, ErInput,
-    ErReportError, ErSharedTree, ErSharedTreeRefExt, ErSnapshot, ErSub, ErTree, ErValue,
-    ErValueStorage, ErWithFields, IntoErBranch, IntoErSnapshot,
+    ErReportError, ErSaveInput, ErSavedResult, ErSharedTree, ErSharedTreeRefExt, ErSnapshot, ErSub,
+    ErTree, ErValue, ErValueStorage, ErWithFields, IntoErBranch, IntoErSnapshot,
 };
 #[cfg(er_unsync)]
 use alloc::boxed::Box;
@@ -215,6 +215,14 @@ impl<E> ErSharedTree<E> {
     /// Whether both are the same failure, not just equal looking ones.
     pub fn ptr_eq(this: &Self, other: &Self) -> bool {
         Shared::ptr_eq(&this.tree, &other.tree)
+    }
+
+    /// Save a report next to the shared tree, the tree and its other clones stay as they were.
+    pub fn er_save(self, title: impl Into<String>, saved: impl ErSaveInput) -> ErSavedResult<Self> {
+        ErSavedResult {
+            value: self,
+            saved: saved.er_save_into(title.into()).into_iter().collect(),
+        }
     }
 }
 impl<E: ErShareable> ErSharedTree<E> {

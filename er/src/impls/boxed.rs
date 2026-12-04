@@ -1,4 +1,4 @@
-use crate::{ErBranch, ErTree, IntoErBranch, IntoErTree, IntoErTreeRef};
+use crate::{ErBranch, ErInputMut, ErTree, IntoErBranch, IntoErTree, IntoErTreeRef};
 use crate::{ErTestError, ErTestFailure};
 use alloc::boxed::Box;
 
@@ -15,6 +15,14 @@ where
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn into_er_branch(self) -> ErBranch {
         <ErTree<E> as IntoErBranch<Input>>::into_er_branch(*self)
+    }
+}
+impl<E, Input> ErInputMut<Input> for Box<ErTree<E>>
+where
+    ErTree<E>: ErInputMut<Input>,
+{
+    fn er_input_error_mut(&mut self) -> &mut Self::Error {
+        <ErTree<E> as ErInputMut<Input>>::er_input_error_mut(self)
     }
 }
 

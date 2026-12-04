@@ -219,7 +219,7 @@ Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
 Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
 
-For owned values or a lookup like `user.name()` you sohuld use a closure: `.er(|_| (path, user.name()))`.
+For owned values or a lookup like `user.name()` you should use a closure: `.er(|_| (path, user.name()))`.
 
 The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
@@ -339,7 +339,7 @@ er = { package = "er-unsync", version = "0.10" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.10.0/er/)
+[Docs.rs](https://docs.rs/er/0.10.1/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

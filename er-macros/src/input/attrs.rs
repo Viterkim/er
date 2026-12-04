@@ -1,5 +1,6 @@
 use crate::names::plain;
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream, TokenTree};
+use syn::parse::{ParseStream, discouraged::Speculative as _};
 use syn::{Attribute, Error, Expr, ExprPath, Ident, LitStr, Meta, Path, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,8 +142,12 @@ pub fn container(attributes: &[Attribute]) -> Result<ContainerOptions> {
                 return Ok(());
             }
 
-            if meta.path.is_ident("default") || meta.path.is_ident("src_location") {
-                return Err(meta.error("`default` and `src_location` go on a field, not on the type"));
+            if meta.path.is_ident("default") {
+                return Err(meta.error("`default` goes on a field or an enum variant, not on the type"));
+            }
+
+            if meta.path.is_ident("src_location") {
+                return Err(meta.error("`src_location` goes on a field, not on the type"));
             }
 
             if meta.path.is_ident("show_in_parent") {
@@ -277,16 +282,34 @@ pub fn format_value(input: syn::parse::ParseStream<'_>) -> Result<FormatValue> {
     }
 }
 
-pub fn variant(attributes: &[Attribute]) -> Result<(FormatOptions, bool)> {
-    const EXPECTED: &str =
-        "a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug` or `no_new`";
-    let mut formats = FormatOptions::default();
+pub struct VariantOptions {
+    pub format: FormatOptions,
+    pub no_new: bool,
+    pub default: bool,
+}
+
+pub fn variant(attributes: &[Attribute]) -> Result<VariantOptions> {
+    const EXPECTED: &str = "a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`";
+    let mut format_options = FormatOptions::default();
     let mut skip_constructors = false;
+    let mut default_variant = false;
     for attribute in er_attributes(attributes) {
         require_list(attribute, EXPECTED)?;
         attribute.parse_nested_meta(|meta| {
             if meta.path.is_ident("no_new") {
                 return no_new(&meta, &mut skip_constructors);
+            }
+            if meta.path.is_ident("default") {
+                if default_variant {
+                    return Err(meta.error("you already set `default`, drop the duplicate"));
+                }
+                if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
+                    return Err(meta.error(
+                        "`default` on a variant doesn't take a value, just write `#[er(default)]`",
+                    ));
+                }
+                default_variant = true;
+                return Ok(());
             }
             if !meta.path.is_ident("fmt")
                 && !meta.path.is_ident("fmt_display")
@@ -297,12 +320,36 @@ pub fn variant(attributes: &[Attribute]) -> Result<(FormatOptions, bool)> {
                     "{EXPECTED}, field options go on a field and `wrap` or `crate` on the enum"
                 )));
             }
-            format(&meta, &mut formats)?;
+            format(&meta, &mut format_options)?;
             Ok(())
         })?;
     }
 
-    Ok((formats, skip_constructors))
+    Ok(VariantOptions {
+        format: format_options,
+        no_new: skip_constructors,
+        default: default_variant,
+    })
+}
+
+fn default_expression(input: ParseStream<'_>) -> Result<Expr> {
+    let fork = input.fork();
+    if let Ok(expression) = fork.parse::<Expr>()
+        && (fork.is_empty() || fork.peek(syn::Token![,]))
+    {
+        input.advance_to(&fork);
+        return Ok(expression);
+    }
+
+    let mut tokens = TokenStream::new();
+    while !input.is_empty() && !input.peek(syn::Token![,]) {
+        tokens.extend([input.parse::<TokenTree>()?]);
+    }
+    if tokens.is_empty() {
+        return Err(input.error("write `#[er(default)]` or `#[er(default = expr)]`"));
+    }
+
+    Ok(Expr::Verbatim(tokens))
 }
 
 pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
@@ -349,7 +396,7 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                     return Err(meta.error("you already set `default`, drop the duplicate"));
                 }
                 default = Some(if meta.input.peek(syn::Token![=]) {
-                    FieldDefault::Expression(meta.value()?.parse()?)
+                    FieldDefault::Expression(default_expression(meta.value()?)?)
                 } else {
                     if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
                         return Err(meta.error("write `#[er(default)]` or `#[er(default = expr)]`"));

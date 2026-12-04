@@ -68,7 +68,6 @@ pub struct ErWalkTree<'a>(pub(crate) ErEvents<'a>);
 
 #[derive(Clone)]
 pub(crate) struct ErEvents<'a> {
-    pub sources: bool,
     pub next_error: Option<PendingError<'a>>,
     pub branches: PendingBranches<'a>,
     pub pending: Vec<PendingBranches<'a>>,
@@ -97,8 +96,8 @@ pub(crate) enum Seen {
 pub(crate) struct ErBranches<'a> {
     pub(crate) branches: ErLevel<'a>,
     pub(crate) pending: Vec<ErLevel<'a>>,
-    /// The shared trees already walked, set when each one should only be walked once.
-    pub(crate) seen: Option<Seen>,
+    pub(crate) shared: SharedExpansions,
+    pub(crate) once: bool,
 }
 
 /// Walk a native `Error::source()` chain (capped at 256 hops or a loop).

@@ -159,3 +159,63 @@ fn unit_field() {
     assert_eq!(generic_supplied.unwrap_err().top.value, Some(7));
     assert_eq!(Optional::new(()).value, Some(()));
 }
+
+#[test]
+fn enum_default_variant() {
+    #[derive(Er, PartialEq, Eq)]
+    enum EncodeErr {
+        #[er(default)]
+        Failed(&'static str),
+    }
+
+    fn check(bad: bool) -> ErResult<(), EncodeErr> {
+        if bad {
+            er_bail!("bad input");
+        }
+
+        Err(fmt::Error).er("nested failure")?;
+        Ok(())
+    }
+
+    assert_eq!(check(true).unwrap_err().top, EncodeErr::Failed("bad input"));
+    assert_eq!(
+        check(false).unwrap_err().top,
+        EncodeErr::Failed("nested failure")
+    );
+
+    #[derive(Er)]
+    enum MixedErr {
+        #[expect(dead_code)]
+        Other { code: u8, detail: String },
+        #[er(default)]
+        Failed {
+            msg: &'static str,
+            #[er(default)]
+            retryable: bool,
+            #[er(src_location)]
+            location: &'static std::panic::Location<'static>,
+        },
+    }
+
+    let line = line!() + 1;
+    let omitted: ErResult<(), MixedErr> = Err(fmt::Error).er("failed");
+    let MixedErr::Failed {
+        retryable,
+        location,
+        ..
+    } = omitted.unwrap_err().top
+    else {
+        panic!("expected the default variant");
+    };
+    assert!(!retryable);
+    assert_eq!(location.line(), line);
+
+    #[derive(Er, PartialEq, Eq)]
+    enum UnitErr {
+        #[er(default)]
+        Failed,
+    }
+
+    let unit: ErResult<(), UnitErr> = None::<()>.er(());
+    assert_eq!(unit.unwrap_err().top, UnitErr::Failed);
+}

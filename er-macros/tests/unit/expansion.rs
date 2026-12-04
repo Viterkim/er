@@ -108,13 +108,31 @@ pub fn no_new_options() -> syn::Result<()> {
 pub fn default_options() -> syn::Result<()> {
     for source in [
         "#[er(default)] struct Data;",
+        "#[er(default)] enum Data { Failed }",
         "struct Data { #[er(default, default)] value: u8 }",
         "struct Data { #[er(default =)] value: u8 }",
         "struct Data { #[er(default())] value: u8 }",
         "enum Data { Value(#[er(default)] u8) }",
+        "enum Data { #[er(default, default)] Failed }",
+        "enum Data { #[er(default = 1)] Failed }",
+        "enum Data { #[er(default())] Failed }",
+        "enum Data { #[er(default)] First, #[er(default)] Second }",
+        "#[er(no_new)] enum Data { #[er(default)] Failed }",
+        "enum Data { #[er(default, no_new)] Failed }",
+        "enum Data { #[non_exhaustive] #[er(default)] Failed }",
+        "enum Data { #[er(default)] Failed { #[er(default)] a: u8, b: u8 } }",
     ] {
         let item = syn::parse_str(source)?;
         assert!(crate::generate::expand(&item).is_err(), "{source}");
+    }
+
+    for source in [
+        "enum Data { #[er(default)] Failed(&'static str), TooLarge { bytes: usize } }",
+        "enum Data { #[er(default)] Failed { msg: &'static str, #[er(default)] retryable: bool }, Other(u8) }",
+        "struct Data { #[er(default = [0; 4])] value: [u8; 4] }",
+    ] {
+        let item = syn::parse_str(source)?;
+        assert!(crate::generate::expand(&item).is_ok(), "{source}");
     }
     Ok(())
 }

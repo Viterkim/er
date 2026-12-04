@@ -1,7 +1,7 @@
 #[cfg(er_unsync)]
 use crate::ErBoxedInput;
 use crate::impls::tree::{build_tree, with_source};
-use crate::internal::{ErWithFields, er_make_cold};
+use crate::internal::{ErInputMut, ErWithFields, ErWithMutFields, er_make_cold};
 use crate::{
     ErAllItem, ErAllOption, ErAllResult, ErBranch, ErFlat, ErFlatExt, ErLineError, ErLineInput,
     ErOptionInput,
@@ -80,6 +80,20 @@ where
     A: Error + 'static,
 {
     let error = fields.er_with_fields(source.er_input_error());
+    build_tree(error, source)
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+pub fn context_with_mut<A, Mode, Input, E: ErInputMut<Input>>(
+    fields: impl ErWithMutFields<E::Error, A, Mode>,
+    mut source: E,
+) -> ErTree<A>
+where
+    A: Error + 'static,
+{
+    let error = fields.er_with_mut_fields(source.er_input_error_mut());
     build_tree(error, source)
 }
 

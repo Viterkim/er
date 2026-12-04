@@ -7,8 +7,8 @@ use crate::impls::shared_tree::ErSharedBranch;
 use crate::internal::caller_location;
 use crate::{ErAllItem, ErSaveInput, aggregate};
 use crate::{
-    ErBoxError, ErBranch, ErFindAll, ErInput, ErLevel, ErSaved, ErSources, ErSub, ErValue,
-    ErValueStorage, ErWalkTree, IntoErBranch,
+    ErBoxError, ErBranch, ErFindAll, ErInput, ErInputMut, ErLevel, ErSaved, ErSources, ErSub,
+    ErValue, ErValueStorage, ErWalkTree, IntoErBranch,
 };
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 use alloc::boxed::Box;
@@ -386,6 +386,11 @@ macro_rules! boxed_input {
                 error.into_er_branch()
             }
         }
+        impl ErInputMut<ErBoxedInput> for Box<dyn Error $($bounds)*> {
+            fn er_input_error_mut(&mut self) -> &mut Self {
+                self
+            }
+        }
     };
 }
 #[cfg(er_unsync)]
@@ -407,5 +412,11 @@ impl<E: Into<ErBoxError>> IntoErBranch for E {
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn into_er_branch(self) -> ErBranch {
         ErBranch::at_caller(self)
+    }
+}
+#[diagnostic::do_not_recommend]
+impl<E: Into<ErBoxError>> ErInputMut for E {
+    fn er_input_error_mut(&mut self) -> &mut E {
+        self
     }
 }

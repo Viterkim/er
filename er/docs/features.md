@@ -12,7 +12,7 @@ Works on `no_std` too (it needs `alloc`), turn off the default features and pick
 
 ## std
 
-Lets `.er()` handle poisoned `Mutex` and `RwLock` locks like any other error (`mutex.lock().er(())`).
+Lets `.er()` handle poisoned `Mutex` and `RwLock` locks and a failed `try_lock()` like any other error (`mutex.lock().er(())`).
 
 Also lets `ErShared<PathBuf>` fields take `&Path` or `&str`, like a plain `PathBuf` does.
 

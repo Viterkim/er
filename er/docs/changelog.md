@@ -1,3 +1,13 @@
+# 0.10.1
+
+`#[er(default)]` on enum variants works now, so `.er(..)`, `er_bail!(..)`, `.er_with(..)` etc tries to make the default variant.
+
+Added `.er_with_mut(|err| ...)` so you can do stuff like `.take()` recovery values out of owned errors/trees without .clone().
+
+`.er()` takes `try_lock()` and Condvar `wait_timeout()` errors too, and an `ErSharedTree` can `.er_save()` directly.
+
+Docs changes.
+
 # 0.10.0
 
 Added `.er_flat()` for nested `Result` / `Option` layers (like `tokio::spawn(..).await.er_flat().er(ctx)?`), `.er()` on `Poll` results for streams, and `ErPanic` for `join()` / `catch_unwind` payloads.
