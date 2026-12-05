@@ -215,13 +215,12 @@ You(or your agent) should read [examples / patterns docs](er/docs/examples.md), 
 
 Structs: `.er(())`, `.er(path)` and `.er((port, enabled))` for 2+ fields.
 
-Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
+Copy values/references (like `&Path`) go straight in, they only get converted on fails. For owned values or a lookup like `user.name()` use a closure, so it only runs on fails:
 
-Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
+- `.er(|_| (path, user.name()))` gives the fields and er builds your error (calls .into() for you etc).
+- `.er(|| ModeErr::variant_name(arg1))` gives a finished error. Enums need this one since fields alone can't pick the variant, and you can always write `.er(|| MyTypeErr { a, b })` yourself.
 
-For owned values or a lookup like `user.name()` you should use a closure: `.er(|_| (path, user.name()))`.
-
-The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
+The `_` is nothing, it's only there so Rust can tell the two apart. The failed error itself comes with `.er_with(|err| ...)`.
 
 ### Making errors
 
@@ -263,6 +262,12 @@ Carry data up with `.er_with(|err|)` instead of runtime searching (`.er_find()`)
 ### Don't use .map_err()
 
 Do NOT use `map_err` with Er. It's easy to accidentally nuke the tree/report, and there's `.er_split()` for the final boundary (there's also `.er_report()` for just the String).
+
+The one time you'd reach for it is a foreign error that has to change before it goes in, like one that borrows your input (er only keeps errors that own their data). Use `.er_fix()` for that, it can't take a tree and it has to give an error back:
+
+```rust
+let name = ArrayString::<16>::try_from(name).er_fix(CapacityError::simplify).er(name.len())?;
+```
 
 ### Picking between the report and the top (or unwrapping)
 
@@ -339,7 +344,7 @@ er = { package = "er-unsync", version = "0.10" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.10.1/er/)
+[Docs.rs](https://docs.rs/er/0.10.2/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

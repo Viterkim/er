@@ -140,8 +140,8 @@ impl<'a> ErEvents<'a> {
         Self::from_level(error, ErLevel::new(sub), location)
     }
 
-    /// Flat collections can freeze each leaf directly from the sibling slice.
-    pub(crate) fn next_snapshot_row(&mut self) -> Option<ErWalkItem<'a>> {
+    /// Report rows can take a leaf straight from the sibling slice.
+    pub(crate) fn next_report_row(&mut self) -> Option<ErWalkItem<'a>> {
         if self.next_error.is_none() && !self.shared.show_marker {
             let mut siblings = self.branches.siblings;
             if let Some(ErSub::Branch(branch)) = siblings.pop_front() {

@@ -30,6 +30,8 @@ pub enum FieldDefault {
 pub struct FieldOptions {
     pub mode: FieldMode,
     pub exact: bool,
+    /// An `#[er(default)]` `Option` field that also takes what its inner type takes, like `&Path` for `Option<PathBuf>`.
+    pub takes_inner: bool,
     pub source: Option<SourceOptions>,
     pub default: Option<FieldDefault>,
     pub src_location: bool,
@@ -94,7 +96,7 @@ fn no_new(meta: &syn::meta::ParseNestedMeta<'_>, set: &mut bool) -> Result<()> {
         return Err(meta.error("you already set `no_new`, drop the duplicate"));
     }
     if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-        return Err(meta.error("`no_new` doesn't take a value, just write `#[er(no_new)]`"));
+        return Err(meta.error("just write `#[er(no_new)]`, without a value"));
     }
 
     *set = true;
@@ -102,7 +104,7 @@ fn no_new(meta: &syn::meta::ParseNestedMeta<'_>, set: &mut bool) -> Result<()> {
 }
 
 pub fn container(attributes: &[Attribute]) -> Result<ContainerOptions> {
-    const EXPECTED: &str = "the type takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`";
+    const EXPECTED: &str = "on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`";
 
     let mut er_path = None;
     let mut wrap_options = None;
@@ -231,15 +233,13 @@ pub fn wrap(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<WrapOptions> {
                 return Err(inner.error("you already set `std_error`, drop the duplicate"));
             }
             if inner.input.peek(syn::token::Eq) || inner.input.peek(syn::token::Paren) {
-                return Err(
-                    inner.error("`std_error` doesn't take a value, just write `wrap(std_error)`")
-                );
+                return Err(inner.error("just write `wrap(std_error)`, without a value"));
             }
             options.std_error = true;
             return Ok(());
         }
 
-        Err(inner.error("`wrap(..)` takes `name = ...`, `output = ...` or `std_error`"))
+        Err(inner.error("use `name = ...`, `output = ...` or `std_error` in `wrap(..)`"))
     })?;
 
     if options.std_error && options.output.is_none() {
@@ -289,7 +289,7 @@ pub struct VariantOptions {
 }
 
 pub fn variant(attributes: &[Attribute]) -> Result<VariantOptions> {
-    const EXPECTED: &str = "a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`";
+    const EXPECTED: &str = "on a variant you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`";
     let mut format_options = FormatOptions::default();
     let mut skip_constructors = false;
     let mut default_variant = false;
@@ -304,9 +304,9 @@ pub fn variant(attributes: &[Attribute]) -> Result<VariantOptions> {
                     return Err(meta.error("you already set `default`, drop the duplicate"));
                 }
                 if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                    return Err(meta.error(
-                        "`default` on a variant doesn't take a value, just write `#[er(default)]`",
-                    ));
+                    return Err(
+                        meta.error("just write `#[er(default)]` on a variant, without a value")
+                    );
                 }
                 default_variant = true;
                 return Ok(());
@@ -316,9 +316,25 @@ pub fn variant(attributes: &[Attribute]) -> Result<VariantOptions> {
                 && !meta.path.is_ident("fmt_display_alt")
                 && !meta.path.is_ident("fmt_debug")
             {
-                return Err(meta.error(format!(
-                    "{EXPECTED}, field options go on a field and `wrap` or `crate` on the enum"
-                )));
+                if meta.path.is_ident("wrap") || meta.path.is_ident("crate") {
+                    return Err(meta.error("`wrap` and `crate` go on the enum"));
+                }
+
+                let field_option = [
+                    "fmt_skip",
+                    "fmt_censor",
+                    "exact",
+                    "source",
+                    "show_in_parent",
+                    "src_location",
+                ]
+                .into_iter()
+                .find(|name| meta.path.is_ident(name));
+                if let Some(name) = field_option {
+                    return Err(meta.error(format!("`{name}` goes on a field, not on the variant")));
+                }
+
+                return Err(meta.error(EXPECTED));
             }
             format(&meta, &mut format_options)?;
             Ok(())
@@ -353,10 +369,10 @@ fn default_expression(input: ParseStream<'_>) -> Result<Expr> {
 }
 
 pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
-    const EXPECTED: &str = "a field takes `fmt_skip`, `fmt_censor`, `exact`, `source`, `show_in_parent`, `default` or `src_location`";
+    const EXPECTED: &str = "on a field you can use `fmt_skip`, `fmt_censor`, `exact`, `source`, `show_in_parent`, `default` or `src_location`";
 
     let mut mode = FieldMode::Normal;
-    let mut exact = false;
+    let mut exact = None;
     let mut source = None;
     let mut show_in_parent = None;
     let mut default = None;
@@ -382,7 +398,7 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                     return Err(meta.error("`src_location` fills itself in where the error is made, it can't have a `default` too"));
                 }
                 if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                    return Err(meta.error("`src_location` doesn't take a value, just write `#[er(src_location)]`"));
+                    return Err(meta.error("just write `#[er(src_location)]`, without a value"));
                 }
                 src_location = true;
                 return Ok(());
@@ -414,13 +430,13 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                 if meta.input.peek(syn::token::Paren) {
                     meta.parse_nested_meta(|inner| {
                         if !inner.path.is_ident("deref") {
-                            return Err(inner.error("`source(..)` only takes `deref`"));
+                            return Err(inner.error("use `source` or `source(deref)`"));
                         }
                         if mode == SourceMode::Deref {
                             return Err(inner.error("you already set `deref`, drop the duplicate"));
                         }
                         if !inner.input.is_empty() && !inner.input.peek(syn::token::Comma) {
-                            return Err(inner.error("`deref` doesn't take a value, just write `source(deref)`"));
+                            return Err(inner.error("just write `source(deref)`, without a value"));
                         }
                         mode = SourceMode::Deref;
                         Ok(())
@@ -430,7 +446,7 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                     }
                 }
                 if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                    return Err(meta.error("`source` doesn't take a value, just write `#[er(source)]` or `#[er(source(deref))]`"));
+                    return Err(meta.error("just write `#[er(source)]` or `#[er(source(deref))]`, without a value"));
                 }
                 source = Some(mode);
                 return Ok(());
@@ -441,20 +457,20 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                     return Err(meta.error("you already set `show_in_parent`, drop the duplicate"));
                 }
                 if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                    return Err(meta.error("`show_in_parent` doesn't take a value, just write `#[er(show_in_parent)]`"));
+                    return Err(meta.error("just write `#[er(show_in_parent)]`, without a value"));
                 }
                 show_in_parent = Some(meta.path.clone());
                 return Ok(());
             }
 
             if meta.path.is_ident("exact") {
-                if exact {
+                if exact.is_some() {
                     return Err(meta.error("you already set `exact`, drop the duplicate"));
                 }
                 if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                    return Err(meta.error("`exact` doesn't take a value, just write `#[er(exact)]`"));
+                    return Err(meta.error("just write `#[er(exact)]`, without a value"));
                 }
-                exact = true;
+                exact = Some(meta.path.clone());
                 return Ok(());
             }
 
@@ -474,10 +490,7 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
             } else if meta.path.is_ident("no_new") {
                 return Err(meta.error("`no_new` goes on the type or an enum variant"));
             } else if meta.path.is_ident("wrap") || meta.path.is_ident("crate") {
-                return Err(meta.error(
-                    "`wrap` and `crate` are type options; put them on the struct or enum, \
-                     not on a field",
-                ));
+                return Err(meta.error("`wrap` and `crate` go on the struct or enum"));
             } else {
                 return Err(meta.error(EXPECTED));
             };
@@ -490,7 +503,7 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
             }
 
             if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                return Err(meta.error("`fmt_skip` and `fmt_censor` don't take a value, write them on their own"));
+                return Err(meta.error("write `fmt_skip` and `fmt_censor` on their own, without a value"));
             }
 
             mode = found;
@@ -513,10 +526,10 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
         }
     }
 
-    if src_location && exact {
+    if let Some(exact) = exact.as_ref().filter(|_| src_location) {
         return Err(Error::new_spanned(
-            er_attributes(attributes).next(),
-            "`src_location` fills itself in, there's nothing to make `exact`, just drop it",
+            exact,
+            "`src_location` fills itself in, there's nothing to make `exact`, drop the `exact`",
         ));
     }
 
@@ -527,7 +540,8 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
 
     Ok(FieldOptions {
         mode,
-        exact,
+        exact: exact.is_some(),
+        takes_inner: false,
         source,
         default,
         src_location,

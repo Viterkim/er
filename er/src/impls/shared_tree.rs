@@ -281,6 +281,13 @@ impl<E> Clone for ErSharedTree<E> {
         }
     }
 }
+impl<E> PartialEq for ErSharedTree<E> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Self::ptr_eq(self, other)
+    }
+}
+impl<E> Eq for ErSharedTree<E> {}
 impl<E> Deref for ErSharedTree<E> {
     type Target = ErTree<E>;
 

@@ -173,10 +173,15 @@ impl FormatParser<'_, '_> {
             return Ok(index);
         }
 
-        Err(Error::new(
-            self.span,
-            format!("there's no field `{index}` here, tuple fields count from 0"),
-        ))
+        // `{}` and `{0}` only pick tuple fields, so on named fields point at a name instead.
+        let message = if self.fields.iter().any(|field| field.item.ident.is_some()) {
+            format!(
+                "there's no field `{index}` here, these fields have names, use the one you meant"
+            )
+        } else {
+            format!("there's no field `{index}` here, tuple fields count from 0")
+        };
+        Err(Error::new(self.span, message))
     }
 
     pub fn field_argument(&mut self, name: &str) -> Result<FormatArgument> {
@@ -224,7 +229,7 @@ impl FormatParser<'_, '_> {
                     "`{name}` has `fmt_skip` on it, take it out of the format or drop the `fmt_skip`"
                 )
             } else {
-                format!("censored field `{name}` cannot set width or precision")
+                format!("`{name}` has `fmt_censor` on it, so it can't set a width or precision")
             };
             return Err(Error::new(self.span, message));
         }
@@ -245,8 +250,7 @@ impl FormatParser<'_, '_> {
             return Err(Error::new(
                 self.span,
                 format!(
-                    "`{name}` is an Option, a template can't print what's inside it. Print it with `{{{name}:?}}`, or \
-                     write the message in a function with `fmt = describe`"
+                    "`{name}` is an `Option`, print it with `{{{name}:?}}` or write the message in a function with `fmt = describe`"
                 ),
             ));
         }

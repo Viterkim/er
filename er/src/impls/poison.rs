@@ -21,6 +21,8 @@ fn try_lock<G>(error: TryLockError<G>) -> TryLockError<()> {
 macro_rules! guard_error {
     ($error:ty, $unlock:ident) => {
         impl<'a, T: ?Sized> IntoErBranch<ErPoisonInput> for $error {
+            // The closure in `.er(..)` might take the same lock.
+            const UNLOCKS: bool = true;
             type Error = Self;
 
             fn er_error(&self) -> &Self {

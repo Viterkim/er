@@ -5,7 +5,8 @@ use crate::{
 };
 use crate::{
     ErBuildFrom, ErDefaults, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErFromFields, ErMake,
-    ErReady, ErValFields, ErValueForm, ErWhole, ErWithFields, ErWithMutFields,
+    ErOptionField, ErReady, ErSomeValue, ErValFields, ErValueForm, ErVia, ErWhole, ErWholeOption,
+    ErWithFields, ErWithMutFields,
 };
 
 #[cfg(feature = "macros")]
@@ -168,9 +169,24 @@ where
 
 impl ErForm for ErFields {}
 impl<const GIVEN: usize> ErForm for ErDefaults<GIVEN> {}
+impl<Form: ErForm, Modes> ErForm for ErVia<Form, Modes> {}
 impl ErForm for ErWhole {}
 impl ErValueForm for ErFields {}
 impl<const GIVEN: usize> ErValueForm for ErDefaults<GIVEN> {}
+impl<Form: ErValueForm, Modes> ErValueForm for ErVia<Form, Modes> {}
+
+impl<T, U: Into<T>> ErOptionField<T, ErSomeValue> for U {
+    #[inline]
+    fn er_option(self) -> Option<T> {
+        Some(self.into())
+    }
+}
+impl<T> ErOptionField<T, ErWholeOption> for Option<T> {
+    #[inline]
+    fn er_option(self) -> Option<T> {
+        self
+    }
+}
 
 impl<A, P, Form: ErValueForm> ErBuildFrom<P, Form> for A
 where

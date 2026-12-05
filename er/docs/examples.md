@@ -8,13 +8,12 @@ All examples use `use er::*;`
 
 Structs: `.er(())`, `.er(path)` and `.er((port, enabled))` for 2+ fields.
 
-Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
+Copy values/references (like `&Path`) go straight in, they only get converted on fails. For values that aren't `Copy` or a lookup like `user.name()` use a closure, so it only runs on fails:
 
-Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
+- `.er(|_| (path, user.name()))` gives the fields and er builds your error (calls .into() for you etc).
+- `.er(|| ModeErr::variant_name(arg1))` gives a finished error. Enums need this one since fields alone can't pick the variant, and you can always write `.er(|| MyTypeErr { a, b })` yourself.
 
-For values that aren't `Copy` or a lookup like `user.name()`, use a closure: `.er(|_| (a, b))` or `.er(|_| (path, user.name()))`.
-
-The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
+The `_` is nothing, it's only there so Rust can tell the two apart. The failed error itself comes with `.er_with(|err| ...)`.
 
 Give each fallible function its own error type so `?` can't silently pass the same error all the way up without adding context. 
 
@@ -420,7 +419,7 @@ pub fn check_inputs(port: &str, enabled: &str) -> ErResult<(), ChecksErr> {
 
 ### Context on each sub error
 
-Making a type for the suberrors, and giving them context:
+Making a type for the suberrors, and giving them context. Nothing in the list says which error each one should become, so name it with the constructor:
 
 ```rust
 #[derive(Er)]
@@ -438,12 +437,63 @@ pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(), Conf
     let host = read_file(path).er(top_err)?;
 
     er_all!(top_err, [
-        port.parse::<u16>().er::<SubErr>(port),
-        enabled.parse::<bool>().er::<SubErr>(enabled),
-        host.trim().parse::<IpAddr>().er::<SubErr>(&host),
+        port.parse::<u16>().er(|| SubErr::new(port)),
+        enabled.parse::<bool>().er(|| SubErr::new(enabled)),
+        host.trim().parse::<IpAddr>().er(|| SubErr::new(&host)),
     ])
 }
 ```
+
+### Try things in order
+
+Return the first one that works and keep each failure as a value, they all go in the list at the end:
+
+```rust
+#[derive(Er)]
+pub struct OpenEncoderErr {
+    pub fps: u32,
+}
+
+pub fn open_encoder(fps: u32) -> ErResult<Encoder, OpenEncoderErr> {
+    // These return Ok(None) when there's no such GPU
+    let nvenc = nvenc::open(fps);
+    if let Ok(Some(encoder)) = nvenc {
+        return Ok(encoder);
+    }
+
+    let vaapi = vaapi::open(fps);
+    if let Ok(Some(encoder)) = vaapi {
+        return Ok(encoder);
+    }
+
+    er_bail!(fps, [nvenc, vaapi])
+}
+```
+
+The `Ok(None)`s get dropped, so with no GPU at all you get `OpenEncoderErr` with nothing below it. A probe that only exists on some platforms gets `#[cfg(..)]` on its `let` and `if let` like normal, and in the list like in an array: `er_bail!(fps, [#[cfg(feature = "nvenc")] nvenc, vaapi])`.
+
+### In a loop
+
+Push the failures into a `Vec` and hand it over at the end:
+
+```rust
+#[derive(Er)]
+pub struct ConnectErr;
+
+pub fn connect(servers: &[Server]) -> ErResult<Connection, ConnectErr> {
+    let mut failures = Vec::new();
+    for server in servers {
+        match server.connect() {
+            Ok(connection) => return Ok(connection),
+            Err(error) => failures.push(error),
+        }
+    }
+
+    er_bail!((), failures)
+}
+```
+
+If they're different types, make your error before the loop with `let mut error = er_new!(ConnectErr);` and `.er_add()` each one as it comes (`error = error.er_add(failure)`).
 
 ## Collect / try / get the values / er_try!()
 
@@ -586,6 +636,12 @@ AudioErr::Stopped { name: "speaker" } @ src/audio.rs:88:31
         audio startup failed for speaker
         OpenErr { path: "app.db" } @ src/device.rs:39:10
         `- disk full
+```
+
+A bare `Result<T, String>` works the same, like a report the server sent back with `.er_report()`:
+
+```rust
+claim(id).await.er(|| ClaimErr::refused(id))?;
 ```
 
 If their report sits in a field (or a server's response body), you can manually save it with `.er_save_with()`:
@@ -889,7 +945,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0101-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0102-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

@@ -3,7 +3,7 @@ use crate::ErSaved;
 use crate::ErSharedTree;
 use crate::aggregate::ErAggregateItems;
 use crate::impls::result::{context, context_with, context_with_mut, context_with_tree};
-use crate::impls::saved::{ReportText, append_saved_slices};
+use crate::impls::saved::{ErSaveFailure, ReportText, append_saved_slices, save_on};
 use crate::internal::{
     ErAllItem, ErInput, ErInputMut, ErReportError, ErTreeContext, ErValFields, ErWithFields,
     ErWithMutFields, er_make_cold,
@@ -26,11 +26,11 @@ pub trait ErErrorContextExt<Mode, Input = ()>: ErInput<Input> + Sized {
     where
         A: Error + 'static,
     {
-        if er_make_cold(&error) {
+        if er_make_cold(&error) || <Self as ErInput<Input>>::UNLOCKS {
             context(error, self)
         } else {
-            let branch = self.into_er_input();
-            with_source(error.er_make(), branch)
+            // No boxing here, keeps `.er()` tiny.
+            with_source(error.er_make(), self)
         }
     }
 }
@@ -128,7 +128,7 @@ pub trait ErContextExt<Mode, Input = ()> {
     /// result.er(|| EnumErr::variant_name(arg1))?; // Return the whole error
     /// ```
     ///
-    /// When your return type picks the error, you can skip `.er::<MyErr>(..)`.
+    /// Don't name the error type, `?` and your return type already pick it.
     /// Pass `Copy` values directly (they only convert on failure, so `&Path` fills a `PathBuf`).
     /// For values that aren't `Copy` or lookups, use a closure: `.er(|_| (a, b))`.
     #[track_caller]
@@ -245,14 +245,58 @@ pub trait ErResultExt<Input = ()> {
         }
     }
 
+    /// Save a report from inside the error. The closure gets it like `.er_with()` does, the top on a tree.
+    ///
+    /// `client.send(request).er_save_with("server", |err| &err.report).er(id)?;`
+    #[track_caller]
+    fn er_save_with<S: ErSaveRef + ?Sized, Mode>(
+        self,
+        title: impl Into<String>,
+        saved: impl FnOnce(&<Self::Err as IntoErBranch<Input>>::Error) -> &S,
+    ) -> Result<Self::Ok, <Self::Err as ErSaveFailure<Mode>>::Output>
+    where
+        Self: Sized,
+        Self::Err: IntoErBranch<Input> + ErSaveFailure<Mode>,
+    {
+        match self.er_result_input() {
+            Ok(value) => Ok(value),
+            Err(error) => Err(save_on(error, title, saved)),
+        }
+    }
+
     #[doc(hidden)]
     fn er_result_input(self) -> Result<Self::Ok, Self::Err>;
 }
 
-/// Replace a Result's error with a value of your own.
+/// Take a Result's error by value.
 pub trait ErValueExt {
     type Ok;
     type Err;
+
+    /// Change a foreign error by value before it goes in the tree, like one that borrows your input (er only keeps
+    /// errors that own their data). Give an error back and the next `.er()` puts it below yours. It can't take a tree,
+    /// so it can't drop one like `map_err` can.
+    ///
+    /// ```rust,ignore
+    /// ArrayString::<16>::try_from(name).er_fix(CapacityError::simplify).er(name.len())?; // The error borrows name
+    /// client.get(url).send().await.er_fix(reqwest::Error::without_url).er(path)?;
+    ///
+    /// // The fixed error is still there for .er_with() to look at
+    /// let response = request.send().await.er_fix(reqwest::Error::without_url)
+    ///     .er_with(|err| (path, if err.is_timeout() { Outcome::Retry } else { Outcome::Failed }))?;
+    /// ```
+    #[inline]
+    fn er_fix<E>(self, fix: impl FnOnce(Self::Err) -> E) -> Result<Self::Ok, E>
+    where
+        Self: Sized,
+        Self::Err: fmt::Display, // Keeps trees out, they have no Display
+        E: Error + 'static,
+    {
+        match self.er_value_input() {
+            Ok(value) => Ok(value),
+            Err(error) => Err(fix(error)),
+        }
+    }
 
     /// For values that can't go in the tree, like `Err(85)`.
     /// Takes ownership of the value. Return fields or the finished error.
@@ -561,6 +605,9 @@ pub trait ErTestExt<Input = ()> {
 pub trait IntoErBranch<Input = ()> {
     #[doc(hidden)]
     const PLAIN: bool = false;
+    /// Converting it drops a lock guard, so `.er()` does that before building the new top.
+    #[doc(hidden)]
+    const UNLOCKS: bool = false;
     type Error: ?Sized;
 
     /// Borrow the error, or the top if this is a tree.
@@ -685,7 +732,6 @@ pub trait ErSaveExt<Mode = ()>: Sized {
 pub trait ErResultSaveExt<Mode = ()>: Sized {
     type Output;
     type Ok;
-    type Err;
 
     /// Save text, a snapshot or a stack trace on the error. A closure, or a function like `Backtrace::force_capture`,
     /// only runs when it failed.
@@ -696,15 +742,5 @@ pub trait ErResultSaveExt<Mode = ()>: Sized {
         self,
         title: impl Into<String>,
         saved: impl ErSaveInput,
-    ) -> Result<Self::Ok, Self::Output>;
-
-    /// The closure gets the error, for a report inside it.
-    ///
-    /// `client.send(request).er_save_with("server", |err| &err.report).er(id)?;`
-    #[track_caller]
-    fn er_save_with<S: ErSaveRef + ?Sized>(
-        self,
-        title: impl Into<String>,
-        saved: impl FnOnce(&Self::Err) -> &S,
     ) -> Result<Self::Ok, Self::Output>;
 }

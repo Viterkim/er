@@ -4,6 +4,7 @@ use super::{
     bounds::lifetime_name,
     format::{FormatBody, Formats},
 };
+use crate::fields::option_inner;
 use crate::names::{collect_reserved_identifiers, is_reserved_name, is_snake_case, plain};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::HashSet;
@@ -85,7 +86,7 @@ impl<'a> Constructors<'a> {
             Self::Restricted(_) => {
                 return Err(syn::Error::new_spanned(
                     field,
-                    "`#[er(default)]` needs the tuple form of `.er(...)`, which a public struct with a private field can't expose",
+                    "`#[er(default)]` needs tuple shorthand, which a `pub` struct with private fields doesn't get. Make the fields `pub`, or drop `#[er(default)]` and set it in your own constructor",
                 ));
             }
             Self::Disabled => "`#[er(no_new)]` turns off the constructor",
@@ -149,6 +150,11 @@ impl<'a> Case<'a> {
             let mut options = attrs::field(&item.attrs)?;
             constructors.check_field(item, &options)?;
             options.exact |= exact_type(&item.ty, type_names);
+            // Only defaults. A plain `Option<String>` taking `&str` makes errors with a `String` there fit the
+            // same fields, and an untyped `let` can't pick. `Option<u32>` stays exact so `85` still infers.
+            options.takes_inner = !options.exact
+                && options.default.is_some()
+                && option_inner(&item.ty).is_some_and(|inner| !exact_type(inner, type_names));
 
             if options.source.is_some() && options.mode == FieldMode::Censor {
                 return Err(syn::Error::new_spanned(

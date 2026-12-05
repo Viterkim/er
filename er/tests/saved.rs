@@ -84,7 +84,7 @@ fn save_trace_fields() {
     });
     let tree = result
         .er_save_with("trace", |e| &e.trace)
-        .er_save_with("earlier", |e| &e.top.earlier)
+        .er_save_with("earlier", |e| &e.earlier)
         .unwrap_err();
 
     assert_eq!(

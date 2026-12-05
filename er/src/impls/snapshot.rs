@@ -217,7 +217,7 @@ impl ErSnapshot {
         let mut scratch = String::new();
         let mut traces = TraceCache::default();
 
-        while let Some(event) = walk.next_snapshot_row() {
+        while let Some(event) = walk.next_report_row() {
             let entry = match event {
                 ErWalkItem::Saved {
                     saved,

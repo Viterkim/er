@@ -34,7 +34,7 @@ error: `hidden` has `fmt_skip` on it, take it out of the format or drop the `fmt
 26 | #[er(fmt = "{hidden}")]
    |            ^^^^^^^^^^
 
-error: censored field `secret` cannot set width or precision
+error: `secret` has `fmt_censor` on it, so it can't set a width or precision
   --> tests/fail/custom_format.rs:30:12
    |
 30 | #[er(fmt = "{value:secret$}")]

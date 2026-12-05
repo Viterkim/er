@@ -395,13 +395,15 @@ where
     ErTree {
         top,
         src_location: caller_location(),
-        sub: boxed_sub(source.into_er_input()).into_vec(),
+        sub: boxed_sub(source).into_vec(),
     }
 }
 
+// Weird on purpose, `Box::new([branch])` and a Vec are both slower here.
 #[cold]
 #[inline(never)]
-fn boxed_sub(branch: ErBranch) -> Box<[ErSub]> {
+#[track_caller]
+fn boxed_sub<Input>(source: impl ErInput<Input>) -> Box<[ErSub]> {
     let list = Box::<[ErSub; 1]>::new_uninit();
-    Box::write(list, [ErSub::Branch(branch)]) as Box<[ErSub]>
+    Box::write(list, [ErSub::Branch(source.into_er_input())]) as Box<[ErSub]>
 }

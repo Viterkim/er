@@ -77,7 +77,7 @@ pub fn write_report<W: fmt::Write + ?Sized>(
     src_location: Option<ErSrcLocation>,
 ) -> fmt::Result {
     let tail = extra.iter().any(|slice| !slice.is_empty());
-    let events = if sub.is_empty() && !tail {
+    let mut events = if sub.is_empty() && !tail {
         let mut source_truncated = false;
         let mut next_source = None;
         if let Some(source) = error.source() {
@@ -113,7 +113,7 @@ pub fn write_report<W: fmt::Write + ?Sized>(
         ErEvents::new(error, sub, src_location)
     };
     let mut rows = ReportRows::new(writer);
-    for event in events {
+    while let Some(event) = events.next_report_row() {
         match event {
             ErWalkItem::Error(mut entry) => {
                 if tail && entry.depth == 1 {

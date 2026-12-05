@@ -143,7 +143,7 @@ match load_file(path) {
 }
 ```
 
-The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. And when you already matched `Err(error)`, pass both straight to `er_bail!` instead of wrapping it back into `Err(error).er(..)`.
+The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. Let rustc ask for it. It only does when you passed plain fields and nothing after the call says which error you want, like a `let` you hand to `er_all!` later or a `?` in an `ErTest`. And when you already matched `Err(error)`, pass both straight to `er_bail!` instead of wrapping it back into `Err(error).er(..)`.
 
 
 ## NEVER put a tree in a field

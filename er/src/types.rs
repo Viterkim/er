@@ -30,6 +30,8 @@ pub struct ErShared<T: ?Sized> {
 /// A shared, cloneable tree you can attach below other errors with `.er()`, `er_add!` or `er_all!`.
 ///
 /// Its clones all see the same tree, so `.er_add()` and `.er_split()` can't change or take it apart. Put it under your own error first, `shared.er(ctx).er_add(..)`.
+///
+/// `==` means the same failure (like `ptr_eq`), so state holding one can derive `PartialEq` and `Eq`.
 #[cfg_attr(not(er_unsync), doc = "Uses Arc, so the target needs pointer atomics.")]
 #[cfg_attr(er_unsync, doc = "Uses Rc.")]
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]

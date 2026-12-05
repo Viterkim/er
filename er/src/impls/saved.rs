@@ -255,7 +255,6 @@ pub trait ErSaveFailure<Mode>: Sized {
 
 impl<T, E: ErSaveFailure<Mode>, Mode> ErResultSaveExt<Mode> for Result<T, E> {
     type Ok = T;
-    type Err = E;
     type Output = E::Output;
 
     #[track_caller]
@@ -265,29 +264,22 @@ impl<T, E: ErSaveFailure<Mode>, Mode> ErResultSaveExt<Mode> for Result<T, E> {
             Err(error) => Err(error.save_value(title, saved)),
         }
     }
-
-    #[track_caller]
-    fn er_save_with<S: ErSaveRef + ?Sized>(
-        self,
-        title: impl Into<String>,
-        saved: impl FnOnce(&E) -> &S,
-    ) -> Result<T, E::Output> {
-        match self {
-            Ok(value) => Ok(value),
-            Err(error) => Err(save_on(error, title, saved)),
-        }
-    }
 }
 
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn save_on<E: ErSaveFailure<Mode>, S: ErSaveRef + ?Sized, Mode>(
+pub(crate) fn save_on<
+    E: ErSaveFailure<Mode> + IntoErBranch<Input>,
+    S: ErSaveRef + ?Sized,
+    Mode,
+    Input,
+>(
     error: E,
     title: impl Into<String>,
-    saved: impl FnOnce(&E) -> &S,
-) -> E::Output {
-    let save = saved(&error).er_save_ref(title.into());
+    saved: impl FnOnce(&E::Error) -> &S,
+) -> <E as ErSaveFailure<Mode>>::Output {
+    let save = saved(error.er_error()).er_save_ref(title.into());
     error.save_failure(save)
 }
 
