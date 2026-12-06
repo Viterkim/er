@@ -59,7 +59,10 @@ impl InternalReport<'_> {
                     self.src_location.map_or(16, |loc| loc.file().len() + 32),
                 )
             } else {
-                let branch_bytes = 4usize.saturating_mul(self.sub.len());
+                let branch_bytes = match self.sub {
+                    [ErSub::Branch(branch)] => 4 + 7 * branch.sub.len(),
+                    sub => 4usize.saturating_mul(sub.len()),
+                };
                 let capacity = if branch_bytes <= REPORT_CAPACITY {
                     REPORT_CAPACITY
                 } else {

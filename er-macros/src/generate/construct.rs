@@ -63,6 +63,8 @@ fn methods<'a>(
     let mut default_case = None;
     let must_use = quote!(#[must_use]);
     let into = quote!(::core::convert::Into);
+    let er_path = &input.options.er_path;
+    let option = quote!(#er_path::er_internal::ErOptionField);
 
     for case in &input.cases {
         let vis = match case.constructors {
@@ -94,6 +96,7 @@ fn methods<'a>(
 
         let mut parameters = Vec::with_capacity(case.fields.len());
         let mut arguments = Vec::with_capacity(case.fields.len());
+        let mut modes = Vec::new();
         for (index, field) in case.fields.iter().enumerate() {
             if field.options.src_location {
                 arguments.push(None);
@@ -104,6 +107,10 @@ fn methods<'a>(
             let ty = &field.item.ty;
             if field.options.exact {
                 parameters.push(quote!(#argument: #ty));
+            } else if let Some(inner) = option_inner(ty).filter(|_| field.options.takes_inner) {
+                let mode = binding(&input.names, &format!("__ErMode{index}"));
+                parameters.push(quote!(#argument: impl #option<#inner, #mode>));
+                modes.push(mode);
             } else {
                 parameters.push(quote!(#argument: impl #into<#ty>));
             }
@@ -117,6 +124,9 @@ fn methods<'a>(
             .map(|(field, argument)| match argument {
                 None => FieldValue::Tokens(quote!(::core::panic::Location::caller())),
                 Some(argument) if field.options.exact => FieldValue::Binding(argument),
+                Some(argument) if field.options.takes_inner => {
+                    FieldValue::Tokens(quote!(#option::er_option(#argument)))
+                }
                 Some(argument) => FieldValue::Tokens(quote!(#into::into(#argument))),
             })
             .collect();
@@ -126,13 +136,14 @@ fn methods<'a>(
         let case_arguments: Vec<_> = arguments.into_iter().flatten().collect();
         bindings.extend(case_arguments.iter().cloned());
         let wide = (parameters.len() > 7).then(|| quote!(#[allow(clippy::too_many_arguments)]));
+        let modes = (!modes.is_empty()).then(|| quote!(<#(#modes),*>));
 
         methods.extend(quote! {
             #[doc = #doc]
             #must_use
             #tracking
             #wide
-            #vis fn #method(#(#parameters),*) -> Self {
+            #vis fn #method #modes (#(#parameters),*) -> Self {
                 #body
             }
         });
@@ -206,11 +217,14 @@ fn from_fields(
         .collect::<Vec<_>>();
     let mut types = Vec::with_capacity(fields.len());
     let mut bounds = Vec::new();
+    let mut modes = Vec::new();
     for &(index, field) in &fields {
         let exact = exact_input(input, field, fields.len());
-        let (ty, bound) = input_type(index, field, &mut generics, &input.names, exact);
+        let (ty, bound, mode) =
+            input_type(index, field, &mut generics, &input.names, exact, er_path);
         types.push(ty);
         bounds.extend(bound);
+        modes.extend(mode);
     }
 
     let payload = tuple_input(&types);
@@ -220,12 +234,13 @@ fn from_fields(
 
     let pattern = tuple_input(arguments);
     let defaults = from_defaults(input, case, er_path, bindings, &fields);
-    let field_target = field_target(input, er_path, None);
+    let form = form_with(quote!(#er_path::er_internal::ErFields), er_path, &modes);
+    let field_target = field_target(input, er_path, &form, &modes);
 
     let fields = quote! {
         #field_target
         #[automatically_derived]
-        impl #impl_generics #er_path::er_internal::ErFromFields<#payload> for #name #type_generics #where_clause {
+        impl #impl_generics #er_path::er_internal::ErFromFields<#payload, #form> for #name #type_generics #where_clause {
             #[inline]
             #tracking
             fn er_from_fields(#pattern: #payload) -> Self {
@@ -275,8 +290,12 @@ pub fn scoped(input: &Input<'_>, field_names: &[Ident], items: TokenStream) -> T
     }
 }
 
-fn field_target(input: &Input<'_>, er_path: &Path, form: Option<&TokenStream>) -> TokenStream {
-    let form = form.map(|form| quote!(, #form));
+fn field_target(
+    input: &Input<'_>,
+    er_path: &Path,
+    form: &TokenStream,
+    modes: &[Ident],
+) -> TokenStream {
     let name = &input.item.ident;
     let (_, type_generics, _) = input.item.generics.split_for_impl();
     let target = quote!(#name #type_generics);
@@ -290,24 +309,21 @@ fn field_target(input: &Input<'_>, er_path: &Path, form: Option<&TokenStream>) -
         }
         .visit_generics_mut(&mut generics);
     }
-    let impl_generics = if generics.params.is_empty() {
-        quote!(<#payload>)
-    } else {
+    for parameter in [&payload].into_iter().chain(modes) {
         generics
             .params
-            .push(GenericParam::Type(payload.clone().into()));
-        let (params, _, _) = generics.split_for_impl();
-        quote!(#params)
-    };
+            .push(GenericParam::Type(parameter.clone().into()));
+    }
+    let (impl_generics, _, _) = generics.split_for_impl();
     let predicates = generics
         .where_clause
         .iter()
         .flat_map(|clause| &clause.predicates);
 
     quote! {
-        impl #impl_generics #er_path::er_internal::ErFieldsFor<#target #form>
+        impl #impl_generics #er_path::er_internal::ErFieldsFor<#target, #form>
             for #er_path::er_internal::ErFieldInput<#payload>
-        where #(#predicates,)* #target: #er_path::er_internal::ErFromFields<#payload #form> {}
+        where #(#predicates,)* #target: #er_path::er_internal::ErFromFields<#payload, #form> {}
     }
 }
 
@@ -339,19 +355,38 @@ pub fn input_type(
     generics: &mut Generics,
     reserved: &HashSet<String>,
     exact: bool,
-) -> (TokenStream, Option<TokenStream>) {
+    er_path: &Path,
+) -> (TokenStream, Option<TokenStream>, Option<Ident>) {
     let ty = &field.item.ty;
     if exact {
-        return (quote!(#ty), None);
+        return (quote!(#ty), None, None);
     }
 
     let parameter = binding(reserved, &format!("__ErInput{index}"));
     generics
         .params
         .push(GenericParam::Type(parameter.clone().into()));
-    let bound = quote!(#parameter: ::core::convert::Into<#ty>);
 
-    (quote!(#parameter), Some(bound))
+    let Some(inner) = option_inner(ty).filter(|_| field.options.takes_inner) else {
+        let bound = quote!(#parameter: ::core::convert::Into<#ty>);
+        return (quote!(#parameter), Some(bound), None);
+    };
+
+    let mode = binding(reserved, &format!("__ErMode{index}"));
+    generics
+        .params
+        .push(GenericParam::Type(mode.clone().into()));
+    let bound = quote!(#parameter: #er_path::er_internal::ErOptionField<#inner, #mode>);
+
+    (quote!(#parameter), Some(bound), Some(mode))
+}
+
+fn form_with(form: TokenStream, er_path: &Path, modes: &[impl ToTokens]) -> TokenStream {
+    if modes.is_empty() {
+        return form;
+    }
+
+    quote!(#er_path::er_internal::ErVia<#form, (#(#modes,)*)>)
 }
 
 pub fn where_with(generics: &Generics, bounds: &[TokenStream]) -> TokenStream {
@@ -382,8 +417,7 @@ fn default_value(default: &FieldDefault, ty: &syn::Type) -> TokenStream {
         FieldDefault::Expression(expression @ (syn::Expr::Lit(_) | syn::Expr::Path(_))) => {
             quote!(#expression)
         }
-        // A default can return the whole error. Give rustc another path through the struct literal
-        // so it doesn't flag our generated fields as unreachable on 1.89.
+        // A default can return the whole error, this extra path stops 1.89 from calling our fields unreachable.
         FieldDefault::Expression(expression) => quote! {
             '__er_default: {
                 {
@@ -436,20 +470,25 @@ fn from_some_defaults(
     let mut bounds = Vec::new();
     let mut next_types = Vec::new();
     let mut values = Vec::new();
+    let mut modes = Vec::new();
 
     for &(index, field) in supplied {
         let field_ty = &field.item.ty;
         let exact = exact_input(input, field, supplied.len());
-        let (ty, bound) = input_type(index, field, &mut generics, &input.names, exact);
+        let (ty, bound, mode) =
+            input_type(index, field, &mut generics, &input.names, exact, er_path);
         let argument = binding(&input.names, &format!("__er_value_{index}"));
         let value = if exact {
             quote!(#argument)
+        } else if mode.is_some() {
+            quote!(#er_path::er_internal::ErOptionField::er_option(#argument))
         } else {
             quote!(::core::convert::Into::into(#argument))
         };
 
         types.push(ty);
         bounds.extend(bound);
+        modes.extend(mode);
         arguments.push(argument);
         next_types.push(field_ty);
         values.push(value);
@@ -475,6 +514,18 @@ fn from_some_defaults(
     } else {
         quote!(#er_path::er_internal::ErDefaults<#next>)
     };
+    let next_fields = supplied.len() + 1;
+    let whole = quote!(#er_path::er_internal::ErWholeOption);
+    let filled = omitted
+        .first()
+        .filter(|(_, field)| field.options.default.is_some());
+    let next_modes: Vec<_> = supplied
+        .iter()
+        .chain(filled)
+        .filter(|(_, field)| field.options.takes_inner && !exact_input(input, field, next_fields))
+        .map(|_| &whole)
+        .collect();
+    let next_form = form_with(next_form, er_path, &next_modes);
     let next_payload = tuple_input(&next_types);
     let next_arguments = tuple_input(&values);
     let body = quote!(<Self as #er_path::er_internal::ErFromFields<#next_payload, #next_form>>::er_from_fields(#next_arguments));
@@ -485,8 +536,12 @@ fn from_some_defaults(
     let pattern = tuple_input(&arguments);
     bindings.extend(arguments);
 
-    let form = quote!(#er_path::er_internal::ErDefaults<#given>);
-    let field_target = field_target(input, er_path, Some(&form));
+    let form = form_with(
+        quote!(#er_path::er_internal::ErDefaults<#given>),
+        er_path,
+        &modes,
+    );
+    let field_target = field_target(input, er_path, &form, &modes);
 
     quote! {
         #field_target

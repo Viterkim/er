@@ -375,8 +375,7 @@ pub fn field_value(
             Some(name) => Member::Named(name.clone()),
             None => Member::Unnamed(Index::from(index)),
         };
-        // `self` resolves like our code and only points at the field. With the field type's whole span it belongs
-        // to whichever macro wrote the struct, and stops naming the `&self` we put on the method.
+        // Span it on `self` so the error points at the field, not at whichever macro wrote the struct.
         let span = field.item.ty.span();
         let this = Ident::new("self", Span::call_site().located_at(span));
         quote_spanned!(span=> #this.#member)

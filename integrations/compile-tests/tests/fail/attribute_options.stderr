@@ -16,13 +16,13 @@ error: you already set `wrap`, drop the duplicate
 14 | #[er(wrap, wrap)]
    |            ^^^^
 
-error: `#[er()]` is empty, the type takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`
+error: `#[er()]` is empty, on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`
   --> tests/fail/attribute_options.rs:18:1
    |
 18 | #[er()]
    | ^^^^^^^
 
-error: `wrap` and `crate` are type options; put them on the struct or enum, not on a field
+error: `wrap` and `crate` go on the struct or enum
   --> tests/fail/attribute_options.rs:23:10
    |
 23 |     #[er(wrap)]
@@ -34,19 +34,19 @@ error: `fmt_skip`, `fmt_censor`, `exact` and `source` go on a field, not on the 
 28 | #[er(fmt_skip)]
    |      ^^^^^^^^
 
-error: the type takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`
+error: on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`
   --> tests/fail/attribute_options.rs:34:6
    |
 34 | #[er(wrapp)]
    |      ^^^^^
 
-error: a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`, field options go on a field and `wrap` or `crate` on the enum
+error: `fmt_censor` goes on a field, not on the variant
   --> tests/fail/attribute_options.rs:40:10
    |
 40 |     #[er(fmt_censor)]
    |          ^^^^^^^^^^
 
-error: a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`, field options go on a field and `wrap` or `crate` on the enum
+error: on a variant you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`
   --> tests/fail/attribute_options.rs:47:10
    |
 47 |     #[er(bogus)]

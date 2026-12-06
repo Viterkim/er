@@ -1,21 +1,28 @@
 use crate::impls::saved::ErOwnedFailure;
 use crate::{
-    ErBranch, ErFields, ErFromFields, ErInputMut, ErMainError, ErMainFailure, ErReportError,
-    ErTree, IntoErBranch, IntoErTree,
+    ErBranch, ErFields, ErFromFields, ErInputMut, ErMainError, ErMainFailure, ErMainInput,
+    ErMainSource, ErReportError, ErTree, IntoErBranch, IntoErTree,
 };
 use core::{error::Error, fmt};
 
-impl<E> From<ErTree<E>> for ErMainFailure<E> {
-    fn from(tree: ErTree<E>) -> Self {
-        Self { tree }
+impl<E, X: ErMainInput<E>> From<X> for ErMainFailure<E> {
+    #[cfg_attr(feature = "src_locations", track_caller)]
+    fn from(error: X) -> Self {
+        Self {
+            tree: error.into_main_tree(),
+        }
     }
 }
-impl<E: Error + 'static> From<E> for ErMainFailure<E> {
-    #[cfg_attr(feature = "src_locations", track_caller)]
-    fn from(error: E) -> Self {
-        Self {
-            tree: ErTree::from(error),
-        }
+impl<E> ErMainSource for ErTree<E> {}
+impl<E> ErMainInput<E> for ErTree<E> {
+    fn into_main_tree(self) -> ErTree<E> {
+        self
+    }
+}
+impl<E: Error + 'static> ErMainSource for E {}
+impl<E: Error + 'static> ErMainInput<E> for E {
+    fn into_main_tree(self) -> ErTree<E> {
+        ErTree::from(self)
     }
 }
 impl<E: ErReportError<()>> fmt::Debug for ErMainFailure<E> {

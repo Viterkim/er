@@ -1,7 +1,16 @@
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::quote;
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 use syn::Ident;
+
+pub fn binding_suffix(tokens: &TokenStream) -> u64 {
+    let mut hash = DefaultHasher::new();
+    tokens.to_string().hash(&mut hash);
+    hash.finish()
+}
 
 pub fn plain(ident: &Ident) -> String {
     let mut name = ident.to_string();

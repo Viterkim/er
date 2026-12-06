@@ -4,7 +4,7 @@ error: you already set `exact`, drop the duplicate
 5 |     #[er(exact, exact)]
   |                 ^^^^^
 
-error: `exact` doesn't take a value, just write `#[er(exact)]`
+error: just write `#[er(exact)]`, without a value
   --> tests/fail/exact_options.rs:11:10
    |
 11 |     #[er(exact = true)]
@@ -16,7 +16,7 @@ error: `fmt_skip`, `fmt_censor`, `exact` and `source` go on a field, not on the 
 16 | #[er(exact)]
    |      ^^^^^
 
-error: a variant takes `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `default` or `no_new`, field options go on a field and `wrap` or `crate` on the enum
+error: `exact` goes on a field, not on the variant
   --> tests/fail/exact_options.rs:23:10
    |
 23 |     #[er(exact)]

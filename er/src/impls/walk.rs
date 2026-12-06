@@ -140,8 +140,7 @@ impl<'a> ErEvents<'a> {
         Self::from_level(error, ErLevel::new(sub), location)
     }
 
-    /// Flat collections can freeze each leaf directly from the sibling slice.
-    pub(crate) fn next_snapshot_row(&mut self) -> Option<ErWalkItem<'a>> {
+    pub(crate) fn next_report_row(&mut self) -> Option<ErWalkItem<'a>> {
         if self.next_error.is_none() && !self.shared.show_marker {
             let mut siblings = self.branches.siblings;
             if let Some(ErSub::Branch(branch)) = siblings.pop_front() {
@@ -288,8 +287,7 @@ impl<'a> Iterator for ErEvents<'a> {
 
         self.next_index += 1;
         if let Some(error) = entry.error.source() {
-            // Brent's cycle check: the checkpoint moves forward after 1, 2, 4, 8.. hops, so a loop of any length
-            // comes back to it within about twice its length. The hop cap stays for a chain that's just that deep.
+            // Brent's cycle check catches a loop of any length, the hop cap is for chains that really are that deep.
             let taken = MAX_SOURCE_HOPS - hops;
             let checkpoint = if taken.is_power_of_two() {
                 entry.error
@@ -490,8 +488,7 @@ impl<'a, T: Error + 'static> Iterator for ErFindAll<'a, T> {
     }
 }
 
-// The address alone isn't enough, an error's first field can be its source and share its address. Comparing the
-// vtable too can miss a loop when rustc duplicates a vtable, the hop cap still ends that one.
+// Address and vtable, a first field can share its parent's address. The hop cap catches a duplicated vtable.
 pub fn same_error(a: &(dyn Error + 'static), b: &(dyn Error + 'static)) -> bool {
     ptr::eq(a, b)
 }

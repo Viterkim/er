@@ -203,7 +203,7 @@ impl ErBranch {
         self
     }
 
-    /// Direct sub errors and saved reports on this branch, including frozen items from a shared tree.
+    /// Direct sub errors and saved reports on this branch, including the ones from a shared tree.
     #[inline]
     pub fn er_sub(&self) -> impl Iterator<Item = &ErSub> {
         let level = self.stored_view().1;
@@ -355,6 +355,7 @@ impl IntoErBranch for ErBranch {
 
 impl<E: IntoErBranch<Input>, Input> ErInput<Input> for E {
     const PLAIN: bool = E::PLAIN;
+    const UNLOCKS: bool = E::UNLOCKS;
     type Error = E::Error;
 
     fn er_input_error(&self) -> &Self::Error {

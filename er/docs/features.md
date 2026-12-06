@@ -40,12 +40,12 @@ Turns on `std`. [Capturing and printing traces](examples.md#stack-traces).
 
 ```toml
 [dependencies]
-er = { version = "0.10", features = ["small_path_src"] }
+er = { version = "0.11", features = ["small_path_src"] }
 ```
 
 ```toml
 [dependencies]
-er = { version = "0.10", default-features = false, features = ["macros", "src_locations"] }
+er = { version = "0.11", default-features = false, features = ["macros", "src_locations"] }
 ```
 
 ## Unsync / Single threaded platform
@@ -53,5 +53,5 @@ er = { version = "0.10", default-features = false, features = ["macros", "src_lo
 If you've got a platform that uses Rc/RefCell you can use the `er-unsync` version of the crate. Keep the name `er` so the derives can find it. It leaves `std` off by default since it's mostly for single threaded embedded stuff.
 
 ```toml
-er = { package = "er-unsync", version = "0.10" }
+er = { package = "er-unsync", version = "0.11" }
 ```

@@ -21,6 +21,8 @@ fn try_lock<G>(error: TryLockError<G>) -> TryLockError<()> {
 macro_rules! guard_error {
     ($error:ty, $unlock:ident) => {
         impl<'a, T: ?Sized> IntoErBranch<ErPoisonInput> for $error {
+            // The closure in `.er(..)` might take the same lock.
+            const UNLOCKS: bool = true;
             type Error = Self;
 
             fn er_error(&self) -> &Self {
@@ -51,8 +53,7 @@ guard_error!(TryLockError<MutexGuard<'a, T>>, try_lock);
 guard_error!(TryLockError<RwLockReadGuard<'a, T>>, try_lock);
 guard_error!(TryLockError<RwLockWriteGuard<'a, T>>, try_lock);
 
-// The ordinary save accepts every Error, including non-Send top errors. A guard also
-// matches this mode, so an unqualified raw save can't silently store the guard.
+// Separate mode so a plain save can't quietly store a lock guard.
 impl<E: IntoErBranch<ErPoisonInput>> ErSaveFailure<ErPoisonInput> for E {
     type Output = ErBranch;
 

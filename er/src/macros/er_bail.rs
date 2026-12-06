@@ -1,5 +1,5 @@
 /// Return this error now. Existing trees keep their sub errors and saved reports.
-/// Takes the same construction helpers as `.er()`, or an error you've already made.
+/// Works with the same helpers as `.er()`, or an error you already made.
 /// Pass sub errors as a second argument. `er_bail!(tree, [cleanup])` appends to the tree before returning it.
 #[macro_export]
 macro_rules! er_bail {

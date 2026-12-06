@@ -39,6 +39,7 @@ impl ErErrorExt<ErBoxedInput> for Box<dyn Error + Sync> {}
 impl<T, E: ErInput<Input>, Mode, Input> ErContextExt<Mode, Input> for Result<T, E> {
     type Ok = T;
 
+    // Needs the hint, LLVM doesn't always inline it and the Ok path pays.
     #[inline]
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<T, A>
@@ -47,14 +48,33 @@ impl<T, E: ErInput<Input>, Mode, Input> ErContextExt<Mode, Input> for Result<T, 
     {
         match self {
             Ok(value) => Ok(value),
-            Err(source) if !er_make_cold(&error) => {
-                let branch = source.into_er_input();
-                Err(with_source(error.er_make(), branch))
+            // Only cheap stuff here, the rest goes cold so `.er()` stays fast. Lock errors go cold too, their guard
+            // has to drop before your closure runs.
+            Err(source) if !er_make_cold(&error) && !<E as ErInput<Input>>::UNLOCKS => {
+                Err(with_source(error.er_make(), source))
             }
-            Err(source) => Err(context(error, source)),
+            // Hand over the whole Result, moving the tree out first is slower.
+            Err(_) => context_result(error, self),
         }
     }
 }
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn context_result<T, E: ErInput<Input>, A: Error + 'static, Mode, Input>(
+    error: impl ErMake<A, Mode>,
+    result: Result<T, E>,
+) -> ErResult<T, A> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(source) => {
+            let branch = source.into_er_input();
+            Err(build_tree(error.er_make(), branch))
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
 #[track_caller]

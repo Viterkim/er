@@ -26,14 +26,12 @@ pub trait ErWrappedItem {
     fn er_wrapped_item(self) -> Result<Self::Ok, ErBranch>;
 }
 
-// The macros pass an unsuffixed 0. Rust infers u8 for ordinary inputs and defaults to
-// i32 when both impls fit a std_error Wrap. This lets later code infer the input type.
-// Without its own message, a bad item reports `{integer}` as the culprit.
+// The macros pass a plain `0` so later code can infer the input type, the message stops rustc blaming `{integer}`.
 #[cfg(feature = "macros")]
 #[diagnostic::on_unimplemented(
-    message = "can't add a `{T}` as a sub error",
-    label = "needs an error, a tree, or a Result or Option of one",
-    note = "turn a plain value like `Err(85)` into your own error first with `.er_val(|v| v)`"
+    message = "use an error or a Result of one as a sub error, not `{T}`",
+    label = "trees and Options of them work too",
+    note = "put a plain value like `Err(85)` on your own error first with `.er_val(|v| v)`"
 )]
 pub trait ErAggregateItem<T, Mode> {
     type Ok;
@@ -56,6 +54,16 @@ impl<T: ErAllItem<Mode>, Mode> ErMacroItem<T, Mode> {
     ) -> Result<T::Ok, ErBranch> {
         tag.item(self.0)
     }
+
+    #[inline]
+    #[track_caller]
+    pub fn __er_split<Tag, Kind, L>(self, list: L, tag: Tag) -> Result<T::Ok, L::Source>
+    where
+        Tag: ErAggregateItem<T, Kind, Ok = T::Ok>,
+        L: aggregate::ErListItem<T, Tag, Kind>,
+    {
+        list.split(tag, self.0)
+    }
 }
 
 #[cfg(feature = "macros")]
@@ -64,6 +72,15 @@ pub trait ErWrappedFallback {
 
     #[track_caller]
     fn item(self, tag: i32) -> Result<Self::Ok, ErBranch>;
+
+    #[inline]
+    #[track_caller]
+    fn __er_split(self, _: i32, tag: i32) -> Result<Self::Ok, ErBranch>
+    where
+        Self: Sized,
+    {
+        self.item(tag)
+    }
 }
 
 #[cfg(feature = "macros")]
@@ -78,9 +95,9 @@ impl<T: ErWrappedItem> ErWrappedFallback for ErMacroItem<T, ()> {
 
 #[cfg(feature = "macros")]
 #[diagnostic::on_unimplemented(
-    message = "can't add the items of `{I}` as sub errors",
-    label = "each item needs to be an error, a tree, or a Result or Option of one",
-    note = "turn a plain value like `Err(85)` into your own error first with `.er_val(|v| v)`"
+    message = "the items in `{I}` should be errors or Results of them",
+    label = "trees and Options of them work too",
+    note = "put a plain value like `Err(85)` on your own error first with `.er_val(|v| v)`"
 )]
 pub trait ErAggregateAdd<I, Mode> {
     #[track_caller]
@@ -149,6 +166,13 @@ impl<T: ErWrappedItem> ErWrappedItem for Option<T> {
 }
 
 #[cfg(feature = "macros")]
+#[diagnostic::on_unimplemented(
+    message = "use your error's fields in order or a finished error in `er_bail!`, not `{P}`",
+    label = "like `er_bail!((path, port))`, leave out `#[er(src_location)]` and trailing `#[er(default)]` fields",
+    note = "a foreign error goes below yours, `er_bail!((path, port), error)`",
+    note = "a field without `Debug` should go in a closure, `er_bail!(|_| (path, token))`",
+    note = "a `pub` struct with private fields has no field shorthand, use a finished error"
+)]
 #[doc(hidden)]
 pub trait ErBailValue<P, T, Mode> {
     #[track_caller]
@@ -177,6 +201,7 @@ impl<F: FnOnce() -> P, P: ErBailTestTop<Mode, i32>, Mode> ErBailTestTop<(ErReady
 }
 
 #[cfg(feature = "macros")]
+#[diagnostic::do_not_recommend]
 impl<P: ErBailTestTop<Mode, i32>, Kind, Mode> ErBailValue<P, ErTestFailure, Mode> for (i32, Kind) {
     #[track_caller]
     fn bail(self, input: P) -> ErTestFailure {
@@ -184,11 +209,11 @@ impl<P: ErBailTestTop<Mode, i32>, Kind, Mode> ErBailValue<P, ErTestFailure, Mode
     }
 }
 
-// Both outputs need the same priority. Preferring the pair would silently render the tree
-// when a closure's return type is still unknown.
+// Same priority on purpose, preferring the pair would quietly print the tree when a closure's type isn't known yet.
 #[cfg(feature = "macros")]
 macro_rules! bail_top {
     ($output:ty) => {
+        #[diagnostic::do_not_recommend]
         impl<E: Error + 'static> ErBailValue<E, $output, ErReady> for (i32, ErReady) {
             #[track_caller]
             fn bail(self, input: E) -> $output {
@@ -196,6 +221,7 @@ macro_rules! bail_top {
             }
         }
 
+        #[diagnostic::do_not_recommend]
         impl<F: FnOnce() -> E, E: Error + 'static> ErBailValue<F, $output, (ErReady,)>
             for (i32, ErReady)
         {
@@ -212,6 +238,7 @@ bail_top!(ErTree<E>);
 bail_top!((E, String));
 
 #[cfg(feature = "macros")]
+#[diagnostic::do_not_recommend]
 impl<P: ErBail<T, Mode>, T, Mode> ErBailValue<P, T, Mode> for (u8, ErReady) {
     #[track_caller]
     fn bail(self, input: P) -> T {
@@ -220,6 +247,7 @@ impl<P: ErBail<T, Mode>, T, Mode> ErBailValue<P, T, Mode> for (u8, ErReady) {
 }
 
 #[cfg(feature = "macros")]
+#[diagnostic::do_not_recommend]
 impl<P: ErBailFields<T, Mode>, T, Mode> ErBailValue<P, T, Mode> for (u8, ErFields) {
     #[track_caller]
     fn bail(self, input: P) -> T {
