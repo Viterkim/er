@@ -4,6 +4,7 @@ use super::{
     bounds::lifetime_name,
     format::{FormatBody, Formats},
 };
+use crate::fields::option_inner;
 use crate::names::{collect_reserved_identifiers, is_reserved_name, is_snake_case, plain};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::HashSet;
@@ -85,7 +86,7 @@ impl<'a> Constructors<'a> {
             Self::Restricted(_) => {
                 return Err(syn::Error::new_spanned(
                     field,
-                    "`#[er(default)]` needs the tuple form of `.er(...)`, which a public struct with a private field can't expose",
+                    "`#[er(default)]` needs tuple shorthand, which a `pub` struct with private fields doesn't get. Make the fields `pub`, or drop `#[er(default)]` and set it in your own constructor",
                 ));
             }
             Self::Disabled => "`#[er(no_new)]` turns off the constructor",
@@ -149,6 +150,9 @@ impl<'a> Case<'a> {
             let mut options = attrs::field(&item.attrs)?;
             constructors.check_field(item, &options)?;
             options.exact |= exact_type(&item.ty, type_names);
+            options.takes_inner = !options.exact
+                && options.default.is_some()
+                && option_inner(&item.ty).is_some_and(|inner| !exact_type(inner, type_names));
 
             if options.source.is_some() && options.mode == FieldMode::Censor {
                 return Err(syn::Error::new_spanned(
@@ -173,8 +177,7 @@ impl<'a> Case<'a> {
             });
         }
 
-        // The shorthand leaves defaults out from the end. A required field after one would shift into its
-        // place the day that default goes away, and with the same type nothing would say so.
+        // Defaults only at the end, otherwise removing one would silently shift the next field into its place.
         let mut arguments = fields.iter().filter(|field| !field.options.src_location);
         if (variant_ident.is_none() || default_variant)
             && arguments.any(|field| field.options.default.is_some())
@@ -365,8 +368,7 @@ impl<'a> Input<'a> {
         };
         names.visit_derive_input(item);
 
-        // Default expressions and format functions don't run inside the constructors, only the field types share
-        // a scope with the arguments.
+        // Only the field types share a scope with the constructor arguments, defaults and format fns don't.
         let mut scope_names = ValueNames::default();
         let needs_scope_names = !options.no_new
             && cases.iter().any(|case| {

@@ -6,7 +6,7 @@ Design typed errors around what your caller cares about, not what errors you get
 
 ```toml
 [dependencies]
-er = "0.10"
+er = "0.11"
 ```
 
 [Full examples / usage patterns](er/docs/examples.md)
@@ -316,7 +316,7 @@ Simple api with examples/patterns for all cases (for humans), with do's and dont
 If you've got a platform that uses Rc/RefCell (single threaded embassy etc) you can use `er-unsync` (name it `er` so the derives can find it).
 
 ```toml
-er = { package = "er-unsync", version = "0.10" }
+er = { package = "er-unsync", version = "0.11" }
 ```
 
 ## Docs
@@ -339,7 +339,7 @@ er = { package = "er-unsync", version = "0.10" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.10.1/er/)
+[Docs.rs](https://docs.rs/er/0.11.0/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

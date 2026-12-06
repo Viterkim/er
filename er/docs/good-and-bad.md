@@ -103,7 +103,7 @@ This is the tree nuke again with extra steps. With the bad one the report says t
 ## Carry a shared case/logical flow data up
 
 ```rust
-// Bad, every layer spells the same match out again
+// Bad, every layer writes the same match again
 pack(frame).er_with(|err| match err {
     PackErr::Capacity(_) => SendErr::capacity(peer),
     PackErr::Failed(_) => SendErr::failed(peer),
@@ -143,7 +143,7 @@ match load_file(path) {
 }
 ```
 
-The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. And when you already matched `Err(error)`, pass both straight to `er_bail!` instead of wrapping it back into `Err(error).er(..)`.
+The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. If you already matched out the error, just put it in `er_bail!`, no need to turn it back into an `Err` to call `.er()` on it.
 
 
 ## NEVER put a tree in a field
@@ -214,7 +214,7 @@ save(path).er_report()
 // Good (still inside your code, needs Clone, no Debug): share the tree and attach it on arrival
 Saved(Result<(), ErSharedTree<SaveErr>>),
 save(path).er_share()
-// on the receiving side, it plugs straight back in as a live sub-tree
+// on the receiving side, you can still put an ErSharedTree under a normal owned tree, just .er() it like always
 result.er(|| HandleErr::Save)?;
 
 // Good (done with the tree / crossing a boundary, or you need Debug + Clone): finish with .er_split()
@@ -252,7 +252,7 @@ let notice = if error.er_contains::<DeviceBusy>() {
 };
 status.set(notice);
 
-// Good, say what went wrong, nothing chosen
+// Good, just show the report
 status.set(error.er_report());
 
 // Good, logic matches your own type (set with .er_with one layer down)

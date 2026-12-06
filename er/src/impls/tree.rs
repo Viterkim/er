@@ -274,16 +274,15 @@ impl<E> ErTree<E> {
         let report = self.er_report();
         let Self { top, sub, .. } = self;
 
-        // The output stays a local while the rest drops, a panicking destructor down there would leak it
-        // out of the return slot.
+        // Kept in a local while the rest drops, a panicking destructor below would leak it otherwise.
         let output = into((top, report));
         drop(sub);
 
         output
     }
 }
-/// `?` hands a tree out as the pair, so a function returning `Result<T, (MyErr, String)>` writes `.er(..)?` like any
-/// other and skips the `.er_split()`.
+/// `?` turns a tree into the pair for you, so a function returning `Result<T, (MyErr, String)>` can use `.er(..)?`
+/// like normal, no `.er_split()` needed.
 impl<E: Error + 'static> From<ErTree<E>> for (E, String) {
     fn from(tree: ErTree<E>) -> Self {
         tree.er_split_with(|pair| pair)
@@ -395,13 +394,15 @@ where
     ErTree {
         top,
         src_location: caller_location(),
-        sub: boxed_sub(source.into_er_input()).into_vec(),
+        sub: boxed_sub(source).into_vec(),
     }
 }
 
+// Weird on purpose, `Box::new([branch])` and a Vec are both slower here.
 #[cold]
 #[inline(never)]
-fn boxed_sub(branch: ErBranch) -> Box<[ErSub]> {
+#[track_caller]
+fn boxed_sub<Input>(source: impl ErInput<Input>) -> Box<[ErSub]> {
     let list = Box::<[ErSub; 1]>::new_uninit();
-    Box::write(list, [ErSub::Branch(branch)]) as Box<[ErSub]>
+    Box::write(list, [ErSub::Branch(source.into_er_input())]) as Box<[ErSub]>
 }

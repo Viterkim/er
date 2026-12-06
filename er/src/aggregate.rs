@@ -1,6 +1,6 @@
 use crate::impls::branch;
 #[cfg(feature = "macros")]
-use crate::internal::ErAggregateItem;
+use crate::internal::{ErAggregateItem, ErAllResult};
 use crate::{ErAllItem, ErBranch, ErInput, ErSub, ErTree};
 #[cfg(feature = "macros")]
 use crate::{ErBuildFrom, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErMake, ErReady};
@@ -51,9 +51,9 @@ impl<A, F: FnOnce(()) -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErFields, 
 }
 
 #[diagnostic::on_unimplemented(
-    message = "can't collect errors from `{Self}`",
-    label = "pass an error, a Result, an iterator or a collection like Vec",
-    note = "for other collections, pass their iterator with `.into_iter()`"
+    message = "use errors, Results, an iterator or a Vec here, not `{Self}`",
+    label = "use `.into_iter()` for other collections",
+    note = "data like an `ErPanic` should be a field on your error, `.er_val(|panic| (name, panic))`"
 )]
 #[doc(hidden)]
 pub trait ErAggregateItems<Kind> {
@@ -145,6 +145,7 @@ collections!(@impl ('a, T) &'a mut [T]);
 
 #[doc(hidden)]
 #[track_caller]
+#[inline(always)]
 pub fn tree_from_branches<A: Error + 'static>(
     mut branches: Vec<ErSub>,
     mut top: ErTree<A>,
@@ -153,7 +154,68 @@ pub fn tree_from_branches<A: Error + 'static>(
     top
 }
 
-/// `er_all!` over an iterable. An iterator of bare errors has no Ok to skip, so its size hint is the branch count.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+pub trait ErListItem<R, Tag: ErAggregateItem<R, Mode>, Mode>: Sized {
+    type Source;
+    type Pending;
+
+    fn pending(self, tag: Tag, item: R) -> Option<(Tag, Self::Pending)>;
+
+    #[track_caller]
+    fn split(self, tag: Tag, item: R) -> Result<Tag::Ok, Self::Source>;
+}
+
+#[cfg(feature = "macros")]
+impl<R, Tag: ErAggregateItem<R, Mode>, Mode> ErListItem<R, Tag, Mode> for Tag {
+    type Source = ErBranch;
+    type Pending = R;
+
+    #[inline]
+    fn pending(self, tag: Tag, item: R) -> Option<(Tag, R)> {
+        Some((tag, item))
+    }
+
+    #[inline]
+    #[track_caller]
+    fn split(self, tag: Tag, item: R) -> Result<Tag::Ok, ErBranch> {
+        tag.item(item)
+    }
+}
+
+// The append does the boxing, keeps each item small.
+#[cfg(feature = "macros")]
+impl<T, E: ErInput<I>, I> ErListItem<Result<T, E>, u8, (ErAllResult, I)> for i32 {
+    type Source = E;
+    type Pending = E;
+
+    #[inline]
+    fn pending(self, tag: u8, item: Result<T, E>) -> Option<(u8, E)> {
+        item.err().map(|error| (tag, error))
+    }
+
+    #[inline]
+    fn split(self, _: u8, item: Result<T, E>) -> Result<T, E> {
+        item
+    }
+}
+
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+#[cold]
+#[inline(always)]
+#[track_caller]
+pub fn add_failure<E: ErInput<I>, I>(
+    branches: Option<Vec<ErSub>>,
+    remaining: usize,
+    error: E,
+) -> Vec<ErSub> {
+    let mut list = branches.unwrap_or_else(|| Vec::with_capacity(remaining));
+    append(&mut list, error);
+    list
+}
+
+/// `er_all!` with a Vec or an iterator.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 #[track_caller]
@@ -189,7 +251,8 @@ where
     branches
 }
 
-#[inline(never)]
+// Inlined on purpose, the branch goes straight into the Vec.
+#[inline(always)]
 fn push_branch(branches: &mut Vec<ErSub>, branch: ErBranch) {
     if branches.len() == branches.capacity() {
         push_growing(branches, branch);
@@ -214,6 +277,27 @@ fn push_growing(branches: &mut Vec<ErSub>, branch: ErBranch) {
         *branches = alloc::vec![ErSub::Branch(branch)];
     } else {
         branches.push(ErSub::Branch(branch));
+    }
+}
+
+// A known failure can reserve before boxing. A fallible item only needs space once it fails.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+#[inline(never)]
+#[track_caller]
+pub fn add_list_item<R, Tag, Mode>(tag: Tag, branches: &mut Vec<ErSub>, item: R, remaining: usize)
+where
+    Tag: ErAggregateItem<R, Mode>,
+{
+    if Tag::ALWAYS_ERROR && branches.len() == branches.capacity() {
+        reserve_branches_count(branches, remaining);
+    }
+
+    if let Err(branch) = tag.item(item) {
+        if !Tag::ALWAYS_ERROR && branches.len() == branches.capacity() {
+            reserve_branches_count(branches, remaining);
+        }
+        push_branch(branches, branch);
     }
 }
 
@@ -262,12 +346,30 @@ pub fn append<R: ErAllItem<Mode>, Mode, Kind>(
 ) {
     let results = results.er_items();
     if R::ALWAYS_ERROR {
-        reserve_branches_count(branches, results.size_hint().0);
+        let count = results.size_hint().0;
+        reserve_branches_count(branches, count);
+        if count > 1 {
+            append_known_branches(branches, results);
+            return;
+        }
     }
 
     for result in results {
         if let Err(branch) = result.er_all_item() {
             push_branch(branches, branch);
+        }
+    }
+}
+
+#[inline(never)]
+#[track_caller]
+fn append_known_branches<R: ErAllItem<Mode>, Mode>(
+    branches: &mut Vec<ErSub>,
+    results: impl Iterator<Item = R>,
+) {
+    for result in results {
+        if let Err(branch) = result.er_all_item() {
+            branches.push(ErSub::Branch(branch));
         }
     }
 }

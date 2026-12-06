@@ -16,7 +16,7 @@ struct Gutter {
     deep: String,
 }
 
-/// Where report strings start, most fit without regrowing the String on the way there.
+/// Starting size for report strings, most reports fit without growing it.
 pub const REPORT_CAPACITY: usize = 256;
 
 /// Format with room for a report and replace failed output with ER_FMT_FAILED.

@@ -335,7 +335,7 @@ pub enum Message {
 // sender: keeps the real tree, even if LoadErr isn't Clone
 let msg = Message::Loaded(load(path).er_share());
 
-// receiver: plugs straight into a new tree as a live sub-branch
+// receiver: you can still put an ErSharedTree under a normal owned tree, just .er() it like always
 fn on_loaded(result: Result<Handle, ErSharedTree<LoadErr>>) -> ErResult<Handle, ViewErr> {
     result.er(())
 }
@@ -438,12 +438,63 @@ pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(), Conf
     let host = read_file(path).er(top_err)?;
 
     er_all!(top_err, [
-        port.parse::<u16>().er::<SubErr>(port),
-        enabled.parse::<bool>().er::<SubErr>(enabled),
-        host.trim().parse::<IpAddr>().er::<SubErr>(&host),
+        port.parse::<u16>().er(|| SubErr::new(port)),
+        enabled.parse::<bool>().er(|| SubErr::new(enabled)),
+        host.trim().parse::<IpAddr>().er(|| SubErr::new(&host)),
     ])
 }
 ```
+
+### Try things in order
+
+Try each one, return the first that works, and put the failures in the list at the end:
+
+```rust
+#[derive(Er)]
+pub struct OpenEncoderErr {
+    pub fps: u32,
+}
+
+pub fn open_encoder(fps: u32) -> ErResult<Encoder, OpenEncoderErr> {
+    // These return Ok(None) when there's no such GPU
+    let nvenc = nvenc::open(fps);
+    if let Ok(Some(encoder)) = nvenc {
+        return Ok(encoder);
+    }
+
+    let vaapi = vaapi::open(fps);
+    if let Ok(Some(encoder)) = vaapi {
+        return Ok(encoder);
+    }
+
+    er_bail!(fps, [nvenc, vaapi])
+}
+```
+
+With no GPU at all you just get `OpenEncoderErr` with nothing under it, the `Ok(None)`s are skipped. You can put `#[cfg(..)]` on list items like in an array: `er_bail!(fps, [#[cfg(feature = "nvenc")] nvenc, vaapi])`.
+
+### In a loop
+
+Collect the failures in a `Vec` and bail with it at the end:
+
+```rust
+#[derive(Er)]
+pub struct ConnectErr;
+
+pub fn connect(servers: &[Server]) -> ErResult<Connection, ConnectErr> {
+    let mut failures = Vec::new();
+    for server in servers {
+        match server.connect() {
+            Ok(connection) => return Ok(connection),
+            Err(error) => failures.push(error),
+        }
+    }
+
+    er_bail!((), failures)
+}
+```
+
+If they're different types, create the error before the loop with `let mut error = er_new!(ConnectErr);` and add each failure with `error = error.er_add(failure)`.
 
 ## Collect / try / get the values / er_try!()
 
@@ -588,6 +639,12 @@ AudioErr::Stopped { name: "speaker" } @ src/audio.rs:88:31
         `- disk full
 ```
 
+This also works when all you have is a `Result<T, String>`, like a report you got back from a server:
+
+```rust
+claim(id).await.er(|| ClaimErr::refused(id))?;
+```
+
 If their report sits in a field (or a server's response body), you can manually save it with `.er_save_with()`:
 
 ```rust
@@ -684,7 +741,7 @@ ReaderErr { name: "config", panic: Panic("index 85 out of range") } @ src/config
 let row = tokio::spawn(load(id)).await.er_flat().er((id, "load user"))?;
 ```
 
-Also works on `Result<Option<T>, E>` and `Option<Result<T, E>>`. Each call flattens one layer, so `timeout` + `spawn` takes two `.er_flat()` calls.
+Also works on `Result<Option<T>, E>` and `Option<Result<T, E>>`. Each call flattens one layer, so for `timeout` + `spawn` you call `.er_flat()` twice.
 
 ## Bail / return
 
@@ -832,7 +889,7 @@ impl FromSql for ValueKind {
 }
 ```
 
-`new(value)` fills `location` with that call line automatically without taking it as an argument.
+`new(value)` fills in `location` with the line you called it from, you don't pass it yourself.
 
 Then the caller just uses `.er()` like normal:
 
@@ -889,7 +946,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0101-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0110-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

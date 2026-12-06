@@ -142,8 +142,7 @@ pub fn implementation(
                     .push(parse_quote!(#pointer: ::core::ops::Deref));
             }
             let bound = if matches!(&ty, Type::TraitObject(_)) {
-                // `source()` hands out a `'static` error, so a trait object naming a lifetime or a parameter has to live
-                // that long too.
+                // `source()` returns a `'static` error, so a trait object here has to be `'static` too.
                 let mut types = Vec::new();
                 let mut bounds = FormatBounds::new(&type_name, &input.parameters, &mut types, true);
                 bounds.visit_type(&ty);
@@ -221,8 +220,7 @@ pub fn implementation(
     }
 }
 
-// A bare Wrapper<T> can be an alias for Option<T>. Ask Rust which shape Wrapper<()> has
-// so the where clause can name the same source that method resolution picks in the body.
+// `Wrapper<T>` might be an alias for Option, ask Rust so the where clause matches what the body picks.
 fn option_probe(input: &Input<'_>, ty: &Type) -> Option<syn::TypePath> {
     let Type::Path(path) = ty else { return None };
     if path.qself.is_some() || input.item.generics.where_clause.is_some() {

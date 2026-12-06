@@ -40,7 +40,7 @@ impl<T: ErAsDynError + ?Sized> ErAsDynError for ErShared<T> {
     }
 }
 
-// Dispatch on our own receiver, so an error's inherent methods can't win.
+// Called on our own type, so a method with the same name on the error can't win.
 pub struct ErSourceRef<'a, T: ?Sized>(pub &'a T);
 
 pub trait ErSourceShape {
@@ -61,8 +61,7 @@ impl<T> ErSourceTarget<true> for Option<T> {
     type Target = T;
 }
 
-// What dispatch hands back. The derive unwraps it with a full path, so a same-named method from someone
-// else's trait is a type error instead of quietly becoming the source.
+// The derive unwraps this with a full path, so someone else's method with the same name can't quietly become the source.
 pub struct ErSourceFound<'a>(pub Option<&'a (dyn Error + 'static)>);
 impl ErSourceRef<'_, ()> {
     pub fn __er_finish(found: ErSourceFound<'_>) -> Option<&(dyn Error + 'static)> {
@@ -110,7 +109,7 @@ impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &ErSourceRef<'a, ErShared<
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(&**self.0)))
     }
 }
-// Unwrap an aliased Option before resolving its source, so pointer dispatch still gets a turn.
+// Unwrap an aliased Option first, so a Box or Arc source behind it still works.
 pub trait ErSourceOption<'a> {
     type Source: ?Sized + 'a;
 
@@ -131,8 +130,7 @@ impl<'a, T: 'a> ErSourceOption<'a> for &ErSourceRef<'a, Option<T>> {
     }
 }
 
-// Unwrap one pointer layer without requiring `ErAsDynError`, so `source(deref)` can upcast
-// boxed error subtraits while still unwrapping nested `Box<Arc<E>>` or `Box<Option<E>>`.
+// One pointer layer at a time, so `source(deref)` works on boxed error subtraits and nested `Box<Arc<E>>` too.
 pub trait ErSourceUnwrap<'a> {
     type Source: ?Sized + 'a;
 

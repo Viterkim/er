@@ -1,3 +1,23 @@
+# 0.11.0
+
+`er_all!`, `er_add!`, `er_new!` and `er_bail!` support `#[cfg(..)]` on list items like an array does.
+
+`ErSharedTree` is `PartialEq` and `Eq` (same failure, like `ptr_eq`), so state holding one can just derive them.
+
+`.er_save_with()` gets the top on a tree like `.er_with()` does, so `|err| &err.body` works on both.
+
+Compile errors are shorter and lead with the fix.
+
+`#[er(default)]` `Option` fields gets what the inner gets as well, so `.er((op, &dir))` fills an `Option<PathBuf>` like it would with a `PathBuf`.
+
+Added `.er_fix()` for changing a foreign error by value (like one borrowing your input).
+
+`er_add!`, `er_new!` and `er_bail!` drop each item's temp before the next one runs (like `er_all!`), so two items taking the same lock don't lock.
+
+Performance improvements.
+
+Docs changes.
+
 # 0.10.1
 
 `#[er(default)]` on enum variants works now, so `.er(..)`, `er_bail!(..)`, `.er_with(..)` etc tries to make the default variant.

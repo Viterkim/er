@@ -25,9 +25,9 @@ ModeErr::missing();
 ModeErr::unknown("turbo");
 ```
 
-The arguments follow field order. Here `"settings"` becomes a `String`, and `85` gets its type from `account`. You can add `#[er(exact)]` on a field if you want it to take its exact type without `Into`.
+The arguments follow field order. Here `"settings"` becomes a `String`, and `85` gets its type from `account`. You can add `#[er(exact)]` on a field if you want its exact type, no `Into`.
 
-With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, while `new` still takes all fields. Putting `#[er(default)]` on an enum variant lets `.er(..)` and `er_bail!(..)` build that variant the same way.
+With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, `new` still needs all of them. Putting `#[er(default)]` on an enum variant lets `.er(..)` and `er_bail!(..)` build that variant the same way.
 
 `#[er(src_location)]` fills a `Location` for you, even with the `src_locations` feature off. `.er(..)`, `new` and `er_bail!` all fill it with the line you called them from.
 
@@ -168,7 +168,7 @@ pub struct ConnectErr {
 
 `{err}` and `{err:?}` print `couldn't connect`, while `{err:#}` prints `couldn't connect to db.local, tried 3 times`.
 
-All of these can also take a formatting fn instead of a string, like `#[er(fmt_display_alt = Self::details)]`.
+You can also use a formatting fn instead of a string for all of these, like `#[er(fmt_display_alt = Self::details)]`.
 
 `ErFormat` gives the same constructors and Debug/Display, but no Error. Useful for structs inside your error.
 

@@ -35,8 +35,7 @@ impl<'a> Visit<'a> for FormatBounds<'a, '_> {
                 return;
             }
 
-            // Bounding the type as a whole loops when it is this type, so bound what's inside it instead,
-            // like std's derives. That also holds up when it turns out to be someone else's type.
+            // Bound what's inside the type like std's derives do, bounding the whole type loops when it's this type.
             if is_qualified_self(&path.path, self.name) {
                 self.recursive = true;
                 visit::visit_type(self, ty);
@@ -46,8 +45,7 @@ impl<'a> Visit<'a> for FormatBounds<'a, '_> {
 
         let start = self.types.len();
 
-        // Keep projections whole, their arguments don't tell us how to format them.
-        // Keep for<'a> with the type that declares it too.
+        // Keep projections and their for<'a> whole, the arguments don't say how to format them.
         let keep_type_bound = self.keep_type_bound
             || matches!(ty, Type::FnPtr(_) | Type::Ptr(_) | Type::TraitObject(_))
             || matches!(ty, Type::Path(path) if path.qself.is_some());
