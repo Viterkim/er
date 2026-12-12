@@ -13,6 +13,10 @@ use std::{backtrace::Backtrace, sync::Arc};
 /// A Result with your typed error on top.
 pub type ErResult<T, E> = Result<T, ErTree<E>>;
 
+/// For a report split for a public boundary, `?` on `ErResult` can fill it.
+/// Don't worry about using as a lib. An alias doesn't leak 'er' to your consumer.
+pub type ErSplit<T, E> = Result<T, (E, String)>;
+
 /// Finish a closure or async block with an `ErResult`. Use `ErOk::<_, MyErr>(value)` to name its error.
 #[allow(non_snake_case)]
 pub const fn ErOk<T, E>(value: T) -> ErResult<T, E> {
@@ -48,8 +52,6 @@ pub type ErSrcLocation = &'static Location<'static>;
 /// When you want to panic on failure, call [`.er_unwrap()`](crate::ErPresentationExt::er_unwrap)
 /// or [`.er_expect(..)`](crate::ErPresentationExt::er_expect) on the Result.
 #[must_use]
-// Keeps top first for ErResult Ok layout.
-#[repr(C)]
 pub struct ErTree<E> {
     pub top: E,
     pub src_location: Option<ErSrcLocation>,

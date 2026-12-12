@@ -37,7 +37,9 @@ impl Parse for Input {
                 let tokens = quote!(#top #results);
                 let reserved = identifiers(tokens.clone());
                 let name = binding(&reserved, "__er_root");
-                let shield = shield_bindings([&name]);
+                let rest = binding(&reserved, "__er_rest");
+                let pair = split.len() == 2 && split.iter().all(|(attr, _)| attr.is_empty());
+                let shield = shield_bindings([&name].into_iter().chain(pair.then_some(&rest)));
                 let add = match split.as_slice() {
                     [(attributes, only)] if attributes.is_empty() => {
                         quote_spanned! {expression_span(only)=>
@@ -52,30 +54,45 @@ impl Parse for Input {
                         let suffix = binding_suffix(&tokens);
                         let source = binding(&reserved, &format!("__er_input_{suffix:x}"));
                         let tag = binding(&reserved, &format!("__er_tag_{suffix:x}"));
-                        let sub = binding(&reserved, &format!("__er_sub_{suffix:x}"));
-                        let protect = shield_bindings([&source, &tag, &sub]);
-                        let tags = quote!(0, 0);
+
+                        // Moving the list out and back seems stupid but it's faster with two items.
+                        let sub = pair.then(|| binding(&reserved, &format!("__er_sub_{suffix:x}")));
+                        let protect = shield_bindings([&source, &tag].into_iter().chain(&sub));
+
                         let items = split.iter().enumerate().map(|(index, (_, result))| {
                             let remaining = split.len() - index;
-                            quote_spanned! {expression_span(result)=>
+                            let span = expression_span(result);
+                            let tags = quote_spanned!(span=> 0, 0);
+                            let add = quote_spanned! {span=>
+                                #er_path::er_internal::aggregate::add_list_item
+                            };
+                            let push = if let Some(sub) = &sub {
+                                quote_spanned! {span=>
+                                    let mut #sub = #name;
+                                    (#add)(#tag, &mut #sub, #source, #remaining);
+                                    #name = #sub;
+                                }
+                            } else {
+                                quote_spanned!(span=> (#add)(#tag, &mut #name.sub, #source, #remaining);)
+                            };
+
+                            quote_spanned! {span=>
                                 match () {
                                     () => {
-                                        #protect
                                         if let ::core::option::Option::Some((#tag, #source)) =
                                             (#er_path::er_internal::aggregate::ErListItem::pending)(#tags, #result)
                                         {
-                                            let mut #sub = #name.sub;
-                                            (#er_path::er_internal::aggregate::add_list_item)(
-                                                #tag, &mut #sub, #source, #remaining,
-                                            );
-                                            #name.sub = #sub;
+                                            #push
                                         }
                                     }
                                 }
                             }
                         });
 
-                        quote!(#(#items)*)
+                        quote! {{
+                            #protect
+                            #(#items)*
+                        }}
                     }
                     _ => {
                         let items = split.iter().map(|(attributes, result)| {
@@ -86,9 +103,19 @@ impl Parse for Input {
                     }
                 };
 
+                if pair {
+                    return Ok(Self::Add(quote! {{
+                        #shield
+                        let (mut #name, #rest) =
+                            #er_path::er_internal::ErAddParts::split(#top);
+                        #add;
+                        #er_path::er_internal::ErAddRest::join(#rest, #name)
+                    }}));
+                }
+
                 return Ok(Self::Add(quote! {{
                     #shield
-                    let mut #name = #er_path::__er_add_root!(#top);
+                    let mut #name = #top;
                     #add;
                     #name
                 }}));
@@ -154,25 +181,13 @@ pub fn short_item(
     list: &syn::Ident,
     remaining: usize,
 ) -> TokenStream {
-    let source = binding(&identifiers(quote!(#result)), &format!("{list}_input"));
-    let shield = shield_bindings([&source]);
-    let tags = quote!(0, 0);
-    let span = expression_span(result);
-
-    quote_spanned! {span=>
+    quote_spanned! {expression_span(result)=>
         match () {
-            () => {
-                #shield
-                match #er_path::er_internal::ErMacroItem(#result, ::core::marker::PhantomData).__er_split(#tags) {
-                    ::core::result::Result::Ok(#source) => ::core::option::Option::Some(#source),
-                    ::core::result::Result::Err(#source) => {
-                        #list = ::core::option::Option::Some(
-                            (#er_path::er_internal::aggregate::add_failure)(#list, #remaining, #source)
-                        );
-                        ::core::option::Option::None
-                    }
-                }
-            }
+            () => (#er_path::er_internal::aggregate::push_result)(
+                #er_path::er_internal::ErMacroItem(#result, ::core::marker::PhantomData).__er_split(0, 0),
+                &mut #list,
+                #remaining,
+            ),
         }
     }
 }
@@ -206,14 +221,15 @@ pub fn expand(input: Input) -> TokenStream {
                 use #er_path::er_internal::ErWrappedFallback as _;
 
                 #shield
-                let mut #name = ::core::option::Option::None;
+                let mut #name = ::core::default::Default::default();
                 #(let _ = #items;)*
 
-                match #name {
-                    ::core::option::Option::None => ::core::result::Result::Ok(()),
-                    ::core::option::Option::Some(#name) => ::core::result::Result::Err(
+                if #name.is_empty() {
+                    ::core::result::Result::Ok(())
+                } else {
+                    ::core::result::Result::Err(
                         #er_path::er_internal::aggregate::tree_from_branches(#name, #top)
-                    ),
+                    )
                 }
             }}
         }

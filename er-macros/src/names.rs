@@ -43,7 +43,7 @@ pub fn collect_identifiers(tokens: TokenStream, names: &mut HashSet<String>) {
 pub fn is_reserved_name(name: &str, with_wrap: bool) -> bool {
     let name = name.trim_start_matches("r#");
     name.starts_with('_')
-        || matches!(name, "Self" | "ErTree" | "ErSharedTree")
+        || matches!(name, "Self" | "Into" | "ErTree" | "ErSharedTree")
         || (with_wrap
             && matches!(
                 name,

@@ -12,7 +12,14 @@ use syn::{Data, Fields, Ident, Index, LitStr, Member, spanned::Spanned as _};
 pub fn display(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> TokenStream {
     let type_name = plain(&input.item.ident);
     let mut arms = Vec::new();
+    let mut shared = false;
     for case in &input.cases {
+        // With generics Debug can need more bounds than Display.
+        if input.parameters.is_empty() && case.formats.shared_display() {
+            shared = true;
+            continue;
+        }
+
         let normal = case_body(
             input,
             &type_name,
@@ -42,6 +49,9 @@ pub fn display(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> 
         arms.push(quote!(#pattern => { #body }));
     }
 
+    if shared {
+        arms.push(quote!(_ => ::core::fmt::Debug::fmt(self, #formatter)));
+    }
     quote!(match self { #(#arms),* })
 }
 
@@ -211,15 +221,32 @@ pub fn case_body(
         Some(FormatBody::Template(format)) => {
             template_body(input, case, format, formatter, field_locals)
         }
-        Some(FormatBody::Function(path)) => quote!(#path(self, #formatter)),
+        Some(FormatBody::Function(path)) => {
+            let span = Span::call_site().located_at(path.span());
+            let mut formatter = formatter.clone();
+            formatter.set_span(formatter.span().located_at(span));
+            quote_spanned!(span => #path(self, #formatter))
+        }
         None => default_body(input, type_name, case, formatter, field_locals),
     }
 }
 
 fn variant_pattern(case: &Case<'_>, field_locals: &[Ident]) -> TokenStream {
+    if let [field] = case.fields.as_slice()
+        && field.used_in_format
+    {
+        let variant = case.variant;
+        let local = &field_locals[0];
+
+        return match &field.item.ident {
+            Some(name) => quote!(Self::#variant { #name: #local }),
+            None => quote!(Self::#variant(#local)),
+        };
+    }
+
     let mut patterns = Vec::with_capacity(case.fields.len());
     for (index, field) in case.fields.iter().enumerate() {
-        let pattern = if field.used_in_format && field.options.mode == FieldMode::Normal {
+        let pattern = if field.used_in_format {
             FieldValue::Binding(&field_locals[index])
         } else {
             FieldValue::Tokens(quote!(_))
@@ -247,7 +274,7 @@ pub fn template_body(
     let mut arguments = Vec::new();
     for (argument, usage) in &format.arguments {
         let field = &case.fields[argument.field];
-        let value = field_value(input, case, argument.field, field_locals);
+        let value = field_value(input, case, argument.field, field_locals, false);
 
         let value = if argument.members.is_empty() || field.options.mode == FieldMode::Censor {
             value
@@ -288,13 +315,7 @@ fn default_fields(input: &Input<'_>, case: &Case<'_>, field_locals: &[Ident]) ->
             continue;
         }
 
-        let value = field_value(input, case, index, field_locals);
-
-        let reference = if case.variant.is_none() && index + 1 == case.fields.len() {
-            quote_spanned!(field.item.ty.span()=> &&#value)
-        } else {
-            quote_spanned!(field.item.ty.span()=> &#value)
-        };
+        let reference = field_value(input, case, index, field_locals, true);
         if let Some(name) = &field.item.ident {
             let label = LitStr::new(&plain(name), name.span());
             fields.push(quote!((#label, #reference)));
@@ -357,18 +378,17 @@ pub fn field_value(
     case: &Case<'_>,
     index: usize,
     field_locals: &[Ident],
+    borrow: bool,
 ) -> TokenStream {
     let field = &case.fields[index];
-    if field.options.mode == FieldMode::Censor {
-        let er_path = &input.options.er_path;
-        return quote!(#er_path::er_internal::impls::format::Censored);
-    }
-
-    if case.variant.is_some() {
+    let value = if case.variant.is_some() {
         // Point a missing Debug or Display at the field, like the struct path does.
         let span = field.item.ty.span();
         let mut local = field_locals[index].clone();
         local.set_span(local.span().located_at(span));
+        if borrow && field.options.mode != FieldMode::Censor {
+            return quote!(#local);
+        }
         quote_spanned!(span=> *#local)
     } else {
         let member = match &field.item.ident {
@@ -379,5 +399,24 @@ pub fn field_value(
         let span = field.item.ty.span();
         let this = Ident::new("self", Span::call_site().located_at(span));
         quote_spanned!(span=> #this.#member)
+    };
+
+    let value = if field.options.mode == FieldMode::Censor {
+        let er_path = &input.options.er_path;
+        // Looks useless, but it stops the never read warning.
+        quote!({
+            let _ = &raw const #value;
+            #er_path::er_internal::impls::format::Censored
+        })
+    } else {
+        value
+    };
+
+    if !borrow {
+        value
+    } else if case.variant.is_none() && index + 1 == case.fields.len() {
+        quote_spanned!(field.item.ty.span()=> &&#value)
+    } else {
+        quote_spanned!(field.item.ty.span()=> &#value)
     }
 }

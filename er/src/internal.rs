@@ -6,6 +6,8 @@ use crate::{
     ErTestFailure, ErTree, IntoErBranch,
 };
 use alloc::string::String;
+#[cfg(feature = "macros")]
+use alloc::vec::Vec;
 #[cfg(feature = "src_locations")]
 use core::panic::Location;
 use core::{error::Error, marker::PhantomData};
@@ -48,11 +50,10 @@ pub struct InternalSnapshotReportRef<'a> {
 
 /// How `.er()` and the aggregation macros make the top error.
 #[diagnostic::on_unimplemented(
-    message = "use your error's fields here, or a closure that builds it",
-    label = "`|_| (path, 85)` gives fields, `|| MyErr::Network` gives a finished error",
+    message = "use your error's fields in order, or a closure that builds it",
+    label = "like `.er(|_| (path, user.name()))` or `.er(|| MyErr::new(path, 85))`",
     note = "you can use fields without a closure when they're all `Copy + Debug`",
-    note = "a `pub` struct with private fields has no field shorthand, use `||` with a finished error",
-    note = "save reports after it with `.er(..).er_save(title, report)`, not inside the closure"
+    note = "use `.er_save(title, report)` on the Result or tree, not inside the closure"
 )]
 #[doc(hidden)]
 pub trait ErMake<A, Mode> {
@@ -74,7 +75,7 @@ pub const fn er_make_cold<A, Mode, M: ErMake<A, Mode>>(_: &M) -> bool {
     feature = "stack_traces",
     diagnostic::on_unimplemented(
         message = "use text, a snapshot or a backtrace in `.er_save()`, not `{Self}`",
-        label = "for a report inside the error, use `.er_save_with(title, |err| &err.report)`",
+        label = "for a report inside the error, use `.er_save_with(title, |err| &err.report)` on the Result",
         note = "your own data should be a field on your error, not an `.er_save()`"
     )
 )]
@@ -82,7 +83,7 @@ pub const fn er_make_cold<A, Mode, M: ErMake<A, Mode>>(_: &M) -> bool {
     not(feature = "stack_traces"),
     diagnostic::on_unimplemented(
         message = "use text or a snapshot in `.er_save()`, not `{Self}`",
-        label = "for a report inside the error, use `.er_save_with(title, |err| &err.report)`",
+        label = "for a report inside the error, use `.er_save_with(title, |err| &err.report)` on the Result",
         note = "turn on er's `stack_traces` feature for a `Backtrace`",
         note = "your own data should be a field on your error, not an `.er_save()`"
     )
@@ -111,7 +112,7 @@ pub struct ErFields;
 #[diagnostic::on_unimplemented(
     message = "use the fields of `{Self}` in order, not `{Fields}`",
     label = "like `(path, port)`, leave out `#[er(src_location)]` and trailing `#[er(default)]` fields",
-    note = "for another enum variant, or a `pub` struct with private fields, use a finished error",
+    note = "for another enum variant, use a finished error",
     note = "field shorthand only works with constructors from the same er version"
 )]
 #[doc(hidden)]
@@ -189,12 +190,13 @@ pub trait ErValueForm {}
 pub struct ErFieldInput<P>(PhantomData<P>);
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "return your error's fields or a finished error from this closure",
-    label = "like `(path, 85)` or `MyErr::new(path)`",
-    note = "save reports after it with `.er(..).er_save(title, report)`, not inside the closure"
+    message = "return your error's fields in order, or a finished error from this closure",
+    label = "like `(path, 85)` or `MyErr::new(path, 85)`",
+    note = "use `.er_save(title, report)` on the Result or tree, not inside the closure"
 )]
 pub trait ErFieldsFor<A, Form = ErFields> {}
 
+#[diagnostic::do_not_recommend]
 impl<A: Error> ErFieldsFor<A, ErWhole> for ErFieldInput<A> {}
 impl ErFieldsFor<ErTestError, ErFields> for ErFieldInput<()> {}
 impl ErFieldsFor<ErMainError, ErFields> for ErFieldInput<()> {}
@@ -203,7 +205,7 @@ impl ErFieldsFor<ErMainError, ErFields> for ErFieldInput<()> {}
 #[diagnostic::on_unimplemented(
     message = "use the fields of `{Self}` in order, not `{Fields}`",
     label = "or return a finished error",
-    note = "for another enum variant, or a `pub` struct with private fields, use a finished error"
+    note = "for another enum variant, use a finished error"
 )]
 pub trait ErBuildFrom<Fields, Form>: Sized {
     #[track_caller]
@@ -214,7 +216,6 @@ pub trait ErBuildFrom<Fields, Form>: Sized {
 #[diagnostic::on_unimplemented(
     message = "return the fields of `{A}` or a finished error from this closure",
     label = "the closure gets `&{E}`",
-    note = "a `pub` struct with private fields has no field shorthand, return a finished error",
     note = "save reports after it with `.er_save(title, report)`, not inside the closure"
 )]
 pub trait ErWithFields<E: ?Sized, A, Mode>: for<'a> FnOnce(&'a E) -> Self::Input {
@@ -228,7 +229,6 @@ pub trait ErWithFields<E: ?Sized, A, Mode>: for<'a> FnOnce(&'a E) -> Self::Input
 #[diagnostic::on_unimplemented(
     message = "return the fields of `{A}` or a finished error from this closure",
     label = "the closure gets `&mut {E}`",
-    note = "a `pub` struct with private fields has no field shorthand, return a finished error",
     note = "save reports after it with `.er_save(title, report)`, not inside the closure"
 )]
 pub trait ErWithMutFields<E: ?Sized, A, Mode>: for<'a> FnOnce(&'a mut E) -> Self::Input {
@@ -265,7 +265,6 @@ pub trait ErTreeContext<Mode> {
 #[diagnostic::on_unimplemented(
     message = "return the fields of `{A}` or a finished error from this closure",
     label = "the closure gets `{E}`",
-    note = "a `pub` struct with private fields has no field shorthand, return a finished error",
     note = "save reports after it with `.er_save(title, report)`, not inside the closure"
 )]
 pub trait ErValFields<E, A, Mode>: FnOnce(E) -> Self::Input {
@@ -277,7 +276,7 @@ pub trait ErValFields<E, A, Mode>: FnOnce(E) -> Self::Input {
 
 #[diagnostic::on_unimplemented(
     message = "use `.er(())?` for ErMain, not just `?`",
-    label = "use `.er(())?` for ErMain, not just `?`"
+    label = "use `.er(())?`, or your error's fields like `.er(path)?`"
 )]
 #[doc(hidden)]
 pub trait ErMainInput<E>: ErMainSource {
@@ -295,9 +294,21 @@ pub trait ErTestInput<Input = ()>: Sized {
 }
 
 // Test failures are inputs too, but IntoErBranch would overlap their From<Self>.
-#[diagnostic::on_unimplemented(
-    message = "use `.er_val(|v| v)` for `{Self}`, it isn't an error",
-    label = "or `#[derive(Er)]` your own type"
+#[cfg_attr(
+    not(er_unsync),
+    diagnostic::on_unimplemented(
+        message = "use `.er_val(|v| v)` for `{Self}` if it isn't an error",
+        label = "or `#[derive(Er)]` your own type",
+        note = "an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync)"
+    )
+)]
+#[cfg_attr(
+    er_unsync,
+    diagnostic::on_unimplemented(
+        message = "use `.er_val(|v| v)` for `{Self}` if it isn't an error",
+        label = "or `#[derive(Er)]` your own type",
+        note = "an error should own its data, like a `String` instead of a `&str`"
+    )
 )]
 #[doc(hidden)]
 pub trait ErInput<Input = ()> {
@@ -366,8 +377,7 @@ impl<E: Error + 'static> ErBailTarget for (E, String) {
     message = "use your error's fields in order or a finished error in `er_bail!`, not `{Self}`",
     label = "like `er_bail!((path, port))`, leave out `#[er(src_location)]` and trailing `#[er(default)]` fields",
     note = "a foreign error goes below yours, `er_bail!((path, port), error)`",
-    note = "a field without `Debug` should go in a closure, `er_bail!(|_| (path, token))`",
-    note = "a `pub` struct with private fields has no field shorthand, use a finished error"
+    note = "a field without `Debug` should go in a closure, `er_bail!(|_| (path, token))`"
 )]
 #[doc(hidden)]
 pub trait ErBail<T, Mode> {
@@ -410,30 +420,39 @@ pub trait ErNewPass<P>: Sized {
         self
     }
 
+    fn __er_assert_top<Top: ?Sized>(&self) -> PhantomData<Top> {
+        PhantomData
+    }
+
     fn __er_bail_root(self) -> ErBailRoot<P, ErFields>;
 }
 
 #[cfg(feature = "macros")]
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "use an existing error or tree in `er_add!`",
+    label = "for fields, use `er_new!(\"missing\", [cause])`"
+)]
 pub trait ErAddReady<Input> {
-    type Error;
+    type Output;
 
     #[track_caller]
-    fn __er_add_ready(self) -> ErTree<Self::Error>;
+    fn __er_add_ready(self) -> Self::Output;
+}
 
-    #[track_caller]
-    fn __er_add_items<I, Mode>(
-        self,
-        tag: impl ErAggregateAdd<I, Mode>,
-        items: I,
-    ) -> ErTree<Self::Error>
-    where
-        Self: Sized,
-    {
-        let mut tree = self.__er_add_ready();
-        tag.add(&mut tree.sub, items);
-        tree
-    }
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+pub trait ErAddParts {
+    type Rest: ErAddRest;
+
+    fn split(self) -> (Vec<ErSub>, Self::Rest);
+}
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+pub trait ErAddRest {
+    type Whole;
+
+    fn join(self, sub: Vec<ErSub>) -> Self::Whole;
 }
 
 #[cfg(feature = "macros")]
@@ -455,7 +474,7 @@ pub trait ErNewFields<E, Form>: Sized {
 #[diagnostic::on_unimplemented(
     message = "use an error or a Result of one as a sub error, not `{Self}`",
     label = "trees and Options of them work too",
-    note = "put a plain value like `Err(85)` on your own error first with `.er_val(|v| v)`"
+    note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
 )]
 #[doc(hidden)]
 pub trait ErAllItem<Mode> {

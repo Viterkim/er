@@ -1,6 +1,6 @@
 # Special design decisions in Er
 
-A bunch of choices in Er look stupid at first, like returning a tuple `(MyErr, String)`, no `Debug` or `Display` on trees, putting `.er()` everywhere, and making tiny error types for almost every function...
+A bunch of choices in Er look stupid at first, like returning a tuple `(MyError, String)`, no `Debug` or `Display` on trees, putting `.er()` everywhere, and making tiny error types for almost every function...
 
 However they all fit together and most of them exist because the obvious alternatives quietly suck or have very very bad behaviour when interacting with other areas. Many seemingly simple issues are quite tricky to find solutions for which fit everything else, and most things are because rusts Error trait is bad (yes), and blanket implementation issues in rust are basically the biggest obstacle all error handling crates in rust are coping with.
 
@@ -12,32 +12,32 @@ So we exploit the type system by NOT implementing Debug/Display, so you are forc
 
 The common thing most people do with rust errors where an error is basically just a container for something beneath + a display implementation is (imo) the same level as doing javascript tier nontyped raw strings and giving them magic values.
 
-## Playing nice at the library boundary: `(MyErr, String)`
+## Playing nice at the library boundary: `(MyError, String)`
 
 Er is for both libraries and applications, and someone using your library should never have to use Er (or the same version of Er as you).
 
 Let's say you want the full report of what went wrong on their computer.
 
 ```rust
-pub fn listen(port: u16) -> Result<TcpListener, (ListenErr, String)> {
+pub fn listen(port: u16) -> Result<TcpListener, (ListenError, String)> {
     bind(port).er_split()
 }
 ```
 
 ```rust
-if let Err((ListenErr::Busy { available }, report)) = radio::listen(85) {
+if let Err((ListenError::Busy { available }, report)) = radio::listen(85) {
     eprintln!("{report}");
     show_available_ports(&available);
 }
 ```
 
-The consumer just gets normal Rust types which is `ListenErr` with real data (`Vec<u16>`) to match on, and a `String` report they can log or paste into a bug report. They don't need Er, don't care what version of Er you're on, and don't even have to know Er exists. (And the stuff you get on your own Er types, are not making your user get 'er').
+The consumer just gets normal Rust types which is `ListenError` with real data (`Vec<u16>`) to match on, and a `String` report they can log or paste into a bug report. They don't need Er, don't care what version of Er you're on, and don't even have to know Er exists. (And the stuff you get on your own Er types, are not making your user get 'er').
 
 It even bites you across versions of the same crate. An example like Rootcause which has separate Cargo features and conversion modules for `error-stack` 0.5, 0.6 and 0.7 because Rust treats those as three different `Report` types. [Rootcause's Cargo.toml](https://docs.rs/crate/rootcause/0.13.0/source/Cargo.toml.orig)
 
 And not directly related, but similar would be crates that hand their own report type across library boundaries. `exn-anyhow` has to walk Anyhow's causes and rebuild a chain of Exn frames out of text just to bridge two libraries. [exn-anyhow source](https://docs.rs/exn-anyhow/0.1.0/src/exn_anyhow/lib.rs.html#43-56)
 
-With `(ListenErr, String)` you get lucky and exploit that it's a pattern people generally don't use (so no blanket impl collisions) and that another crate on `anyhow`, `thiserror`, `rootcause`, or a totally different version of Er already knows what to do with a normal error and a `String`. And if the caller IS using Er, the good old `.er()` puts `ListenErr` in their tree and automatically saves your report alongside it.
+With `(ListenError, String)` you get lucky and exploit that it's a pattern people generally don't use (so no blanket impl collisions) and that another crate on `anyhow`, `thiserror`, `rootcause`, or a totally different version of Er already knows what to do with a normal error and a `String`. And if the caller IS using Er, the good old `.er()` puts `ListenError` in their tree and automatically saves your report alongside it.
 
 ## Why is `.er()` so short?
 

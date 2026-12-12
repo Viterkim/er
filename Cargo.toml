@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
 members = ["er", "er-unsync", "er-macros"]
-exclude = ["integrations"]
+exclude = ["integrations", "extras"]
 
 [workspace.package]
 license = "MIT-0"
 readme = "README.md"
 repository = "https://github.com/Viterkim/er"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2024"
 rust-version = "1.89"
 publish = true

@@ -4,7 +4,8 @@ use crate::{
 };
 use proc_macro2::{TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
-use syn::{Path, Token, parse::Parse, parse::ParseStream};
+use syn::parse::{Parse, ParseStream, Parser};
+use syn::{Attribute, Path, Token};
 
 pub struct Input {
     pub er_path: Path,
@@ -38,19 +39,13 @@ impl Parse for Input {
     }
 }
 
-fn cfg_attribute(result: &TokenTree) -> Option<TokenStream> {
+fn cfg_attribute(result: &TokenTree) -> Option<Attribute> {
     let (attributes, _) = er_all::split_attributes(result);
-    let attributes: Vec<_> = attributes.into_iter().collect();
-
-    attributes
-        .chunks(2)
-        .find(|pair| match &pair[1] {
-            TokenTree::Group(body) => {
-                matches!(body.stream().into_iter().next(), Some(TokenTree::Ident(name)) if name == "cfg")
-            }
-            _ => false,
-        })
-        .map(|pair| pair.iter().cloned().collect())
+    Attribute::parse_outer
+        .parse2(attributes)
+        .ok()?
+        .into_iter()
+        .find(|attr| attr.path().is_ident("cfg"))
 }
 
 pub fn expand(
@@ -63,15 +58,12 @@ pub fn expand(
     let tokens = quote!(#top #(#results)*);
     let suffix = binding_suffix(&tokens);
     let reserved = identifiers(tokens);
-    let ok = binding(&reserved, &format!("__er_try_values_{suffix:x}"));
-    let errors = binding(&reserved, &format!("__er_try_errors_{suffix:x}"));
+    let ok = binding(&reserved, &format!("__er_ok_{suffix:x}"));
+    let errors = binding(&reserved, &format!("__er_err_{suffix:x}"));
 
     if er_all::short_list(results.len()) {
-        let values: Vec<_> = (0..results.len())
-            .map(|index| binding(&reserved, &format!("__er_value_{index}")))
-            .collect();
+        let helper = format_ident!("try_values_{}", results.len());
         let shield = shield_bindings([&ok, &errors]);
-        let value_shields = shield_bindings(&values);
         let items = results.iter().enumerate().map(|(index, result)| {
             er_all::short_item(&er_path, result, &errors, results.len() - index)
         });
@@ -80,20 +72,12 @@ pub fn expand(
             use #er_path::er_internal::ErWrappedFallback as _;
 
             #shield
-            let mut #errors = ::core::option::Option::None;
-            let #ok = ({
-                #value_shields
-                |#ok| match #ok {
-                    (#(::core::option::Option::Some(#values),)*) => ::core::option::Option::Some((#(#values,)*)),
-                    _ => ::core::option::Option::None,
-                }
-            })((#(#items,)*));
-
-            match #ok {
+            let mut #errors = ::core::default::Default::default();
+            match #er_path::er_internal::aggregate::#helper(#(#items),*) {
                 ::core::option::Option::Some(#ok) => ::core::result::Result::Ok(#ok),
                 ::core::option::Option::None => ::core::result::Result::Err(
                     #er_path::er_internal::aggregate::tree_from_branches(
-                        ::core::option::Option::unwrap_or_default(#errors),
+                        #errors,
                         #er_path::er_internal::aggregate::ErBatchTop::into_batch_top(#top),
                     ),
                 ),
@@ -103,7 +87,13 @@ pub fn expand(
 
     let items = results.iter().map(|result| {
         let span = er_all::expression_span(result);
-        quote_spanned!(span=> #er_path::er_internal::ErMacroItem(#result, ::core::marker::PhantomData).item(0))
+
+        // The match arm drops each item's temps before the next one runs, so two `borrow_mut()` don't panic.
+        quote_spanned!(span=>
+            match () {
+                () => #er_path::er_internal::ErMacroItem(#result, ::core::marker::PhantomData).item(0),
+            }
+        )
     });
     let gathered = if results.len() <= 12 {
         let helper = format_ident!("try_all_{}", results.len());

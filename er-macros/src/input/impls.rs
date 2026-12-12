@@ -9,7 +9,7 @@ use crate::names::{collect_reserved_identifiers, is_reserved_name, is_snake_case
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::HashSet;
 use syn::{
-    Data, DeriveInput, Fields, Ident, Type, Variant, Visibility,
+    Data, DeriveInput, Fields, Ident, Type, Variant,
     visit::{self, Visit},
 };
 
@@ -25,52 +25,7 @@ impl Field<'_> {
     }
 }
 
-impl<'a> Constructors<'a> {
-    fn for_public_struct(shape: &'a Fields) -> Self {
-        let mut restrictions = shape
-            .iter()
-            .map(|field| &field.vis)
-            .filter(|vis| !matches!(vis, Visibility::Public(_)));
-        let Some(mut narrowest) = restrictions.next() else {
-            return Self::TypeVisibility;
-        };
-
-        for other in restrictions {
-            let (Visibility::Restricted(a), Visibility::Restricted(b)) = (narrowest, other) else {
-                return Self::Restricted(&Visibility::Inherited);
-            };
-            let a_path = &a.path.segments;
-            let b_path = &b.path.segments;
-            let take_other = if a.path.is_ident("crate") {
-                true
-            } else if b.path.is_ident("crate") {
-                false
-            } else if a_path[0].ident == "crate" && b_path[0].ident == "crate" {
-                a_path.len() < b_path.len()
-            } else if a_path
-                .iter()
-                .chain(b_path)
-                .all(|part| part.ident == "super")
-            {
-                a_path.len() > b_path.len()
-            } else if a_path
-                .iter()
-                .map(|s| &s.ident)
-                .eq(b_path.iter().map(|s| &s.ident))
-            {
-                false
-            } else {
-                // The derive doesn't know which module a relative path starts in.
-                return Self::Restricted(&Visibility::Inherited);
-            };
-            if take_other {
-                narrowest = other;
-            }
-        }
-
-        Self::Restricted(narrowest)
-    }
-
+impl Constructors {
     fn check_field(self, field: &syn::Field, options: &attrs::FieldOptions) -> syn::Result<()> {
         let option = if options.default.is_some() {
             "default"
@@ -82,13 +37,6 @@ impl<'a> Constructors<'a> {
 
         let reason = match self {
             Self::TypeVisibility => return Ok(()),
-            Self::Restricted(_) if options.default.is_none() => return Ok(()),
-            Self::Restricted(_) => {
-                return Err(syn::Error::new_spanned(
-                    field,
-                    "`#[er(default)]` needs tuple shorthand, which a `pub` struct with private fields doesn't get. Make the fields `pub`, or drop `#[er(default)]` and set it in your own constructor",
-                ));
-            }
             Self::Disabled => "`#[er(no_new)]` turns off the constructor",
             Self::NonExhaustive => "er skips the constructor on this `#[non_exhaustive]` item",
         };
@@ -121,15 +69,13 @@ impl<'a> Case<'a> {
                 .is_some_and(|ident| plain(ident) == "non_exhaustive")
         }) {
             Constructors::NonExhaustive
-        } else if variant_ident.is_none() && matches!(item.vis, Visibility::Public(_)) {
-            Constructors::for_public_struct(shape)
         } else {
             Constructors::TypeVisibility
         };
 
         if default_variant {
             let reason = match constructors {
-                Constructors::TypeVisibility | Constructors::Restricted(_) => None,
+                Constructors::TypeVisibility => None,
                 Constructors::Disabled => Some("`#[er(no_new)]` turns off the constructor"),
                 Constructors::NonExhaustive => {
                     Some("er skips the constructor on this `#[non_exhaustive]` variant")
@@ -199,7 +145,7 @@ impl<'a> Case<'a> {
             ));
         }
 
-        let formats = Formats::parse(format, &fields)?;
+        let formats = Formats::parse(format, &fields, variant_ident)?;
         if variant_ident.is_some() {
             let mut use_default = false;
             for &output in formats.outputs() {
@@ -266,7 +212,7 @@ impl<'a> Input<'a> {
                 if let Some(attrs::FormatValue::Literal(literal)) = &options.format.shared {
                     return Err(syn::Error::new_spanned(
                         literal,
-                        "`fmt` doesn't go on the enum itself, put it on each variant that needs one",
+                        "put the format string on each variant that needs it, or use a function like `#[er(fmt = Self::describe)]` on the enum",
                     ));
                 }
 

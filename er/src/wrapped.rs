@@ -1,14 +1,10 @@
 #[cfg(feature = "macros")]
 use crate::aggregate;
 #[cfg(feature = "macros")]
-use crate::impls::testing::expect_error;
-#[cfg(feature = "macros")]
 use crate::internal::{ErBail, ErBailFields, ErBailTestTop, ErFields, ErReady};
 #[cfg(feature = "macros")]
-use crate::{ErAllItem, ErSub, ErTestFailure};
+use crate::{ErAllItem, ErInput, ErNew, ErSub, ErTestFailure};
 use crate::{ErBoxError, ErBranch, ErTree, IntoErTree};
-#[cfg(feature = "macros")]
-use crate::{ErResultExt, ErTest};
 #[cfg(feature = "macros")]
 use alloc::string::String;
 #[cfg(feature = "macros")]
@@ -31,7 +27,7 @@ pub trait ErWrappedItem {
 #[diagnostic::on_unimplemented(
     message = "use an error or a Result of one as a sub error, not `{T}`",
     label = "trees and Options of them work too",
-    note = "put a plain value like `Err(85)` on your own error first with `.er_val(|v| v)`"
+    note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
 )]
 pub trait ErAggregateItem<T, Mode> {
     type Ok;
@@ -67,29 +63,26 @@ impl<T: ErAllItem<Mode>, Mode> ErMacroItem<T, Mode> {
 }
 
 #[cfg(feature = "macros")]
-pub trait ErWrappedFallback {
-    type Ok;
-
+pub trait ErWrappedFallback<T>: Sized {
     #[track_caller]
-    fn item(self, tag: i32) -> Result<Self::Ok, ErBranch>;
+    fn item<Tag: ErAggregateItem<T, ()>>(self, tag: Tag) -> Result<Tag::Ok, ErBranch>;
 
     #[inline]
     #[track_caller]
-    fn __er_split(self, _: i32, tag: i32) -> Result<Self::Ok, ErBranch>
-    where
-        Self: Sized,
-    {
+    fn __er_split<Tag: ErAggregateItem<T, ()>>(
+        self,
+        _: i32,
+        tag: Tag,
+    ) -> Result<Tag::Ok, ErBranch> {
         self.item(tag)
     }
 }
 
 #[cfg(feature = "macros")]
-impl<T: ErWrappedItem> ErWrappedFallback for ErMacroItem<T, ()> {
-    type Ok = T::Ok;
-
+impl<T> ErWrappedFallback<T> for ErMacroItem<T, ()> {
     #[track_caller]
-    fn item(self, _: i32) -> Result<T::Ok, ErBranch> {
-        self.0.er_wrapped_item()
+    fn item<Tag: ErAggregateItem<T, ()>>(self, tag: Tag) -> Result<Tag::Ok, ErBranch> {
+        tag.item(self.0)
     }
 }
 
@@ -97,7 +90,7 @@ impl<T: ErWrappedItem> ErWrappedFallback for ErMacroItem<T, ()> {
 #[diagnostic::on_unimplemented(
     message = "the items in `{I}` should be errors or Results of them",
     label = "trees and Options of them work too",
-    note = "put a plain value like `Err(85)` on your own error first with `.er_val(|v| v)`"
+    note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
 )]
 pub trait ErAggregateAdd<I, Mode> {
     #[track_caller]
@@ -105,14 +98,16 @@ pub trait ErAggregateAdd<I, Mode> {
 }
 
 #[cfg(feature = "macros")]
-pub struct ErAssertValue<T>(pub T);
-
-#[cfg(feature = "macros")]
-pub trait ErAssertInput<R, Input> {
-    type Error;
+#[diagnostic::on_unimplemented(
+    message = "use `er_assert_err!(result)` without a pattern for `{Self}`",
+    label = "like `assert_eq!(er_assert_err!(status), 85)`",
+    note = "the test should return `ErTest`. The pattern form returns `()`"
+)]
+pub trait ErAssertInput<Tag, Input, Top: ?Sized> {
+    fn top(&self, tag: Tag, top: PhantomData<Top>) -> &Top;
 
     #[track_caller]
-    fn test_err(self, result: R) -> ErTest<ErAssertValue<Self::Error>>;
+    fn wrong(self, tag: Tag, expected: &'static str) -> ErTestFailure;
 }
 
 // Ordinary ErResults already know how to keep their trees. Only std_error Wraps also look like plain errors.
@@ -170,8 +165,7 @@ impl<T: ErWrappedItem> ErWrappedItem for Option<T> {
     message = "use your error's fields in order or a finished error in `er_bail!`, not `{P}`",
     label = "like `er_bail!((path, port))`, leave out `#[er(src_location)]` and trailing `#[er(default)]` fields",
     note = "a foreign error goes below yours, `er_bail!((path, port), error)`",
-    note = "a field without `Debug` should go in a closure, `er_bail!(|_| (path, token))`",
-    note = "a `pub` struct with private fields has no field shorthand, use a finished error"
+    note = "a field without `Debug` should go in a closure, `er_bail!(|_| (path, token))`"
 )]
 #[doc(hidden)]
 pub trait ErBailValue<P, T, Mode> {
@@ -256,30 +250,36 @@ impl<P: ErBailFields<T, Mode>, T, Mode> ErBailValue<P, T, Mode> for (u8, ErField
 }
 
 #[cfg(feature = "macros")]
-impl<T, E: WrappedTree> ErAssertInput<Result<T, E>, ()> for i32
-where
-    E::Error: Error + Into<ErBoxError> + 'static,
-{
-    type Error = ErTree<E::Error>;
+#[diagnostic::do_not_recommend]
+impl<E: ErInput<Input, Error = Top>, Input, Top: ?Sized> ErAssertInput<i32, Input, Top> for E {
+    fn top(&self, _: i32, _: PhantomData<Top>) -> &Top {
+        self.er_input_error()
+    }
 
     #[track_caller]
-    fn test_err(self, result: Result<T, E>) -> ErTest<ErAssertValue<Self::Error>> {
-        let result = match result {
-            Ok(value) => Ok(value),
-            Err(error) => Err(error.into_wrapped_tree()),
-        };
-
-        expect_error(result).map(ErAssertValue)
+    fn wrong(self, _: i32, expected: &'static str) -> ErTestFailure {
+        ErTestFailure::__er_expected(self, expected)
     }
 }
 
 #[cfg(feature = "macros")]
-impl<R: ErResultExt<Input>, Input> ErAssertInput<R, Input> for u8 {
-    type Error = R::Err;
+impl<E> ErNew<ErTree<E>> {
+    // Without this the 85 in `err if err.code == 85` is just an `{integer}`.
+    pub fn __er_assert_top(&self) -> PhantomData<E> {
+        PhantomData
+    }
+}
+
+#[cfg(feature = "macros")]
+#[diagnostic::do_not_recommend]
+impl<E: Error + 'static> ErAssertInput<u8, (), E> for ErTree<E> {
+    fn top(&self, _: u8, _: PhantomData<E>) -> &E {
+        &self.top
+    }
 
     #[track_caller]
-    fn test_err(self, result: R) -> ErTest<ErAssertValue<Self::Error>> {
-        expect_error(result.er_result_input()).map(ErAssertValue)
+    fn wrong(self, _: u8, expected: &'static str) -> ErTestFailure {
+        ErTestFailure::__er_expected(self.er_report(), expected)
     }
 }
 

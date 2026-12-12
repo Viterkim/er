@@ -39,7 +39,7 @@ elif [[ $top != "$version" ]]; then
 fi
 
 # Only our versions (no upgrading other dependencies)
-for manifest in Cargo.toml integrations/Cargo.toml integrations/no-src-locations/Cargo.toml; do
+for manifest in Cargo.toml integrations/Cargo.toml integrations/no-src-locations/Cargo.toml extras/Cargo.toml; do
     cargo metadata --offline --format-version 1 --manifest-path "$manifest" > /dev/null
 done
 

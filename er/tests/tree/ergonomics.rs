@@ -419,7 +419,7 @@ pub fn er_main() {
     })()
     .unwrap_err();
     let printed = format!("{pair:?}");
-    assert!(printed.contains("MainError"));
+    assert!(!printed.contains("MainError"));
     assert!(printed.contains("SubErr(85)"));
     assert!(printed.contains("saved detail"));
 

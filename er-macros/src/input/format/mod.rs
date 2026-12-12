@@ -58,6 +58,7 @@ pub enum ArgumentUse {
 
 pub struct FormatParser<'a, 'b> {
     pub span: Span,
+    pub variant: Option<&'a syn::Ident>,
     pub fields: &'a [Field<'b>],
     pub named_fields: HashMap<String, usize>,
     pub next_implicit: usize,

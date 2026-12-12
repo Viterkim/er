@@ -1,7 +1,7 @@
 #[cfg(feature = "macros")]
 use crate::{
-    ErAddReady, ErAggregateAdd, ErBailBranches, ErBailRoot, ErBailTree, ErNew, ErNewFields,
-    ErNewPass, ErReadyTree, ErReportError, ErTree, IntoErTree,
+    ErAddParts, ErAddReady, ErAddRest, ErAggregateAdd, ErBailBranches, ErBailRoot, ErBailTree,
+    ErNew, ErNewFields, ErNewPass, ErReadyTree, ErReportError, ErTree, IntoErTree,
 };
 use crate::{
     ErBuildFrom, ErDefaults, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErFromFields, ErMake,
@@ -10,12 +10,14 @@ use crate::{
 };
 
 #[cfg(feature = "macros")]
-use crate::ErBranch;
+use crate::{ErBranch, ErSrcLocation, ErSub};
+#[cfg(feature = "macros")]
+use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
-#[cfg(feature = "macros")]
-use core::marker::PhantomData;
 use core::mem::needs_drop;
+#[cfg(feature = "macros")]
+use core::{marker::PhantomData, mem::take};
 
 #[cfg(feature = "macros")]
 impl<T, E> ErBailTree<T> for ErTree<E>
@@ -62,11 +64,79 @@ impl<P> ErNewPass<P> for ErNew<P> {
 }
 
 #[cfg(feature = "macros")]
-impl ErNew<ErBranch> {
-    pub fn __er_add_ready(self) -> ErBranch {
+impl ErAddReady<()> for ErNew<ErBranch> {
+    type Output = ErBranch;
+
+    fn __er_add_ready(self) -> ErBranch {
         self.0
     }
+}
+#[cfg(feature = "macros")]
+impl<E> ErAddReady<()> for ErNew<ErTree<E>> {
+    type Output = ErTree<E>;
 
+    fn __er_add_ready(self) -> ErTree<E> {
+        self.0
+    }
+}
+#[cfg(feature = "macros")]
+#[diagnostic::do_not_recommend]
+impl<E: ErReportError<Input>, Input> ErAddReady<Input> for ErNew<E> {
+    type Output = ErTree<E>;
+
+    fn __er_add_ready(self) -> ErTree<E> {
+        ErTree::from_top(self.0)
+    }
+}
+#[cfg(feature = "macros")]
+impl<E> ErAddParts for ErTree<E> {
+    type Rest = (E, Option<ErSrcLocation>);
+
+    #[inline(always)]
+    fn split(self) -> (Vec<ErSub>, Self::Rest) {
+        (self.sub, (self.top, self.src_location))
+    }
+}
+#[cfg(feature = "macros")]
+impl<E> ErAddRest for (E, Option<ErSrcLocation>) {
+    type Whole = ErTree<E>;
+
+    #[inline(always)]
+    fn join(self, sub: Vec<ErSub>) -> ErTree<E> {
+        let (top, src_location) = self;
+        ErTree {
+            top,
+            src_location,
+            sub,
+        }
+    }
+}
+#[cfg(feature = "macros")]
+impl ErAddParts for ErBranch {
+    type Rest = Self;
+
+    fn split(mut self) -> (Vec<ErSub>, Self) {
+        (take(&mut self.sub), self)
+    }
+}
+#[cfg(feature = "macros")]
+impl ErAddRest for ErBranch {
+    type Whole = Self;
+
+    fn join(mut self, sub: Vec<ErSub>) -> Self {
+        self.sub = sub;
+        self
+    }
+}
+#[cfg(feature = "macros")]
+impl<T: IntoErTree> ErNew<T> {
+    #[track_caller]
+    pub fn __er_tree(self) -> ErNew<ErTree<T::Error>> {
+        ErNew(self.0.into_er_tree())
+    }
+}
+#[cfg(feature = "macros")]
+impl ErNew<ErBranch> {
     #[track_caller]
     pub fn __er_add_items<I, Mode>(
         mut self,
@@ -79,34 +149,14 @@ impl ErNew<ErBranch> {
 }
 #[cfg(feature = "macros")]
 impl<E> ErNew<ErTree<E>> {
-    pub fn __er_add_ready(self) -> ErTree<E> {
-        self.0
-    }
-}
-#[cfg(feature = "macros")]
-impl<E: ErReportError<Input>, Input> ErAddReady<Input> for ErNew<E> {
-    type Error = E;
-
-    fn __er_add_ready(self) -> ErTree<E> {
-        ErTree::from_top(self.0)
-    }
-}
-#[cfg(feature = "macros")]
-impl<T: IntoErTree> ErNew<T> {
-    #[track_caller]
-    pub fn __er_tree(self) -> ErNew<ErTree<T::Error>> {
-        ErNew(self.0.into_er_tree())
-    }
-
     #[track_caller]
     pub fn __er_add_items<I, Mode>(
-        self,
+        mut self,
         tag: impl ErAggregateAdd<I, Mode>,
         items: I,
-    ) -> ErTree<T::Error> {
-        let mut tree = self.0.into_er_tree();
-        tag.add(&mut tree.sub, items);
-        tree
+    ) -> ErTree<E> {
+        tag.add(&mut self.0.sub, items);
+        self.0
     }
 }
 #[cfg(feature = "macros")]

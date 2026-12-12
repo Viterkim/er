@@ -32,6 +32,10 @@ mod types_test;
 mod walk;
 mod wrapped;
 
+pub mod prelude {
+    pub use crate::*;
+}
+
 /// Internal modules used by `er` macros and advanced tooling.
 #[doc(hidden)]
 pub mod er_internal {

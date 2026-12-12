@@ -237,6 +237,29 @@ pub fn main() -> ErMain {
 
 If your program picks its own exit status, return `ErMain<ExitCode>` and finish with `Ok(code)`.
 
+```rust
+pub fn main() -> ErMain<ExitCode> {
+    let port = read_port("85").er(())?;
+
+    if is_busy(port) {
+        return Ok(ExitCode::from(2));
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+```
+
+Or with your own error:
+
+```rust
+pub fn main() -> ErMain<(), ServerErr> {
+    let port = read_port("85").er("port")?;
+
+    start_server(port)?;
+    Ok(())
+}
+```
+
 ## Print top error
 
 ```rust
@@ -596,7 +619,9 @@ if let Err((PortError::InvalidPort { input }, report)) = read_port("nope") {
 }
 ```
 
-If your function returns `Result<_, (MyError, String)>`, `?` and `er_bail!` split automatically so you don't need to call `.er_split()`:
+I recommend using namings for internal/public errors like: `Err`(internal)/`Error`(public).
+
+If your function returns `Result<_, (MyError, String)>` (or just `ErSplit<_, MyError>`), `?` and `er_bail!` split automatically so you don't need to call `.er_split()`:
 
 ```rust
 pub fn read_config(path: &Path) -> Result<Config, (ConfigError, String)> {
@@ -711,6 +736,22 @@ pub fn connect(server: &str, result: Result<(), JsValue>) -> ErResult<(), Connec
 ```
 
 If only some cases have that data, use an enum and put it on those variants.
+
+## Borrowed errors
+
+Some libs can give you errors that borrow input (like `ParseError<'a>`) or which maybe isn't `Send`. You can use `.er_fix()`:
+
+```rust
+let config = parse(&text).er_fix(ParseError::into_owned).er(path)?;
+```
+
+You can also use it to strip stuff you don't want in your reports, like the url in a reqwest error:
+
+```rust
+let response = client.get(url).send().await.er_fix(reqwest::Error::without_url).er(path)?;
+```
+
+Is this just map_err? Basically yes however it only takes errors that have Display which means you can't accidentally use it on an ErTree and nuke your report.
 
 ## Panics
 
@@ -946,7 +987,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0110-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0111-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

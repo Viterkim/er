@@ -1,7 +1,7 @@
 #[cfg(er_unsync)]
 use crate::ErBoxedInput;
 use crate::impls::tree::{build_tree, with_source};
-use crate::internal::{ErInputMut, ErWithFields, ErWithMutFields, er_make_cold};
+use crate::internal::{ErInputMut, ErWithFields, ErWithMutFields, caller_location, er_make_cold};
 use crate::{
     ErAllItem, ErAllOption, ErAllResult, ErBranch, ErFlat, ErFlatExt, ErLineError, ErLineInput,
     ErOptionInput,
@@ -14,7 +14,8 @@ use crate::{
 use crate::{
     ErBorrowedPresentationExt, ErBoxError, ErContextExt, ErErrorContextExt, ErErrorExt, ErInput,
     ErMake, ErPollExt, ErPresentationExt, ErReportError, ErResult, ErResultExt, ErSnapshot,
-    ErSnapshotPresentationExt, ErTree, ErValueExt, IntoErSnapshot, IntoErTree, IntoErTreeRef,
+    ErSnapshotPresentationExt, ErSub, ErTree, ErValueExt, IntoErSnapshot, IntoErTree,
+    IntoErTreeRef,
 };
 #[cfg(er_unsync)]
 use alloc::boxed::Box;
@@ -70,7 +71,18 @@ fn context_result<T, E: ErInput<Input>, A: Error + 'static, Mode, Input>(
         Ok(value) => Ok(value),
         Err(source) => {
             let branch = source.into_er_input();
-            Err(build_tree(error.er_make(), branch))
+            let top = error.er_make();
+
+            // `build_tree` is slower for `ErTree`.
+            if E::PLAIN {
+                Err(build_tree(top, branch))
+            } else {
+                Err(ErTree {
+                    top,
+                    src_location: caller_location(),
+                    sub: alloc::vec![ErSub::Branch(branch)],
+                })
+            }
         }
     }
 }
@@ -175,7 +187,7 @@ impl<T, E: ErInput<Input>, Mode, Input> ErPollExt<Mode, Input> for Poll<Option<R
     }
 }
 
-impl<T, E: ErInput<Input>, Input> ErResultExt<Input> for Result<T, E> {
+impl<T, E, Input> ErResultExt<Input> for Result<T, E> {
     type Ok = T;
     type Err = E;
 

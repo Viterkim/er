@@ -5,9 +5,14 @@ use alloc::sync::Arc;
 use alloc::{boxed::Box, rc::Rc};
 use core::error::Error;
 
+#[diagnostic::on_unimplemented(
+    message = "use `Error + 'static` for `#[er(source)]`",
+    label = "drop `#[er(source)]` if you just want `{Self}` as a field"
+)]
 pub trait ErAsDynError {
     fn __er_as_dyn(&self) -> &(dyn Error + 'static);
 }
+#[diagnostic::do_not_recommend]
 impl<T: Error + 'static> ErAsDynError for T {
     fn __er_as_dyn(&self) -> &(dyn Error + 'static) {
         self
@@ -69,42 +74,48 @@ impl ErSourceRef<'_, ()> {
     }
 }
 
-pub trait ErAsSource<'a> {
-    fn __er_as_source(self) -> ErSourceFound<'a>;
+pub trait ErAsSource<'a, T: ?Sized> {
+    // Put the bound on the impl and rustc blames `__er_as_source`.
+    fn __er_as_source(self) -> ErSourceFound<'a>
+    where
+        T: ErAsDynError;
 }
-impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &&ErSourceRef<'a, T> {
-    fn __er_as_source(self) -> ErSourceFound<'a> {
+impl<'a, T: ?Sized> ErAsSource<'a, T> for &&ErSourceRef<'a, T> {
+    fn __er_as_source(self) -> ErSourceFound<'a>
+    where
+        T: ErAsDynError,
+    {
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(self.0)))
     }
 }
-impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &ErSourceRef<'a, &T> {
+impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a, T> for &ErSourceRef<'a, &T> {
     fn __er_as_source(self) -> ErSourceFound<'a> {
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(&**self.0)))
     }
 }
-impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &ErSourceRef<'a, &mut T> {
+impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a, T> for &ErSourceRef<'a, &mut T> {
     fn __er_as_source(self) -> ErSourceFound<'a> {
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(&**self.0)))
     }
 }
-impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &ErSourceRef<'a, Box<T>> {
+impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a, T> for &ErSourceRef<'a, Box<T>> {
     fn __er_as_source(self) -> ErSourceFound<'a> {
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(&**self.0)))
     }
 }
-impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &ErSourceRef<'a, Rc<T>> {
+impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a, T> for &ErSourceRef<'a, Rc<T>> {
     fn __er_as_source(self) -> ErSourceFound<'a> {
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(&**self.0)))
     }
 }
 #[cfg(target_has_atomic = "ptr")]
-impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &ErSourceRef<'a, Arc<T>> {
+impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a, T> for &ErSourceRef<'a, Arc<T>> {
     fn __er_as_source(self) -> ErSourceFound<'a> {
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(&**self.0)))
     }
 }
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
-impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a> for &ErSourceRef<'a, ErShared<T>> {
+impl<'a, T: ErAsDynError + ?Sized> ErAsSource<'a, T> for &ErSourceRef<'a, ErShared<T>> {
     fn __er_as_source(self) -> ErSourceFound<'a> {
         ErSourceFound(Some(ErAsDynError::__er_as_dyn(&**self.0)))
     }

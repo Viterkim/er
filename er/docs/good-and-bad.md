@@ -71,6 +71,8 @@ read_device().er_with(|err| err.code)
 
 This is the #1 mistake from other report style error handling libs, you will one day accidentally nuke the tree, avoid map_err.
 
+If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()`.
+
 Don't rebuild a tree from `t.top`. If a call already gave you an error, add onto it with `.er()` or `.er_with()` so you keep the original error, its location and everything below it.
 
 ## When handling a failure fails too, keep both
@@ -192,7 +194,9 @@ if let Err(msg) = image.validate() {
 }
 
 // Bad, turning non-error data into a fake sub error
-js_call().er_val(|js| CacheErr::Browser.er_add(JsData::from(js).as_error()))?;
+if let Err(js) = js_call() {
+    er_bail!(CacheErr::Browser.er_add(JsErr::new(js)));
+}
 
 // Good, data about this failure goes in fields on the error
 read(path).er(path)?;

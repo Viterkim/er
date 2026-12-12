@@ -11,7 +11,7 @@ impl PartialEq for EntryLocation<'_> {
 }
 
 impl<'a> Locations<'a> {
-    #[inline]
+    #[inline(always)]
     pub fn hide_repeated<M: ?Sized>(&mut self, entry: &mut ReportEntry<'a, M>) {
         let location = entry
             .src_location

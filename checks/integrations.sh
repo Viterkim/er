@@ -17,3 +17,7 @@ cargo check --manifest-path integrations/Cargo.toml -p unsync --target thumbv6m-
 
 cargo fmt --manifest-path integrations/no-src-locations/Cargo.toml --all --check
 cargo test --manifest-path integrations/no-src-locations/Cargo.toml
+
+cargo fmt --manifest-path extras/Cargo.toml --check
+cargo clippy --manifest-path extras/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path extras/Cargo.toml

@@ -415,6 +415,23 @@ pub mod constants {
 }
 
 #[test]
+pub fn try_temporaries() {
+    let queue = RefCell::new(vec![1, 2]);
+    let result: ErResult<_, Batch> = er_try!(
+        (),
+        [
+            queue.borrow_mut().pop().ok_or(Item(1)),
+            queue.borrow_mut().pop().ok_or(Item(2)),
+            "3".parse::<u8>(),
+            "4".parse::<u8>(),
+            "5".parse::<u8>(),
+        ]
+    );
+
+    assert!(result.is_ok());
+}
+
+#[test]
 pub fn try_tree() {
     let result: ErResult<((), String, (), bool), Item> = er_try!(
         |_| 9u8,

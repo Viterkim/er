@@ -56,18 +56,14 @@ impl InternalReport<'_> {
             if self.sub.is_empty() && self.extra.iter().all(|slice| slice.is_empty()) {
                 (
                     String::new(),
-                    self.src_location.map_or(16, |loc| loc.file().len() + 32),
+                    self.src_location.map_or(16, |loc| loc.file().len() + 40),
                 )
             } else {
-                let branch_bytes = match self.sub {
-                    [ErSub::Branch(branch)] => 4 + 7 * branch.sub.len(),
-                    sub => 4usize.saturating_mul(sub.len()),
+                let rows = match self.sub {
+                    [ErSub::Branch(branch)] => 1 + branch.sub.len(),
+                    sub => sub.len(),
                 };
-                let capacity = if branch_bytes <= REPORT_CAPACITY {
-                    REPORT_CAPACITY
-                } else {
-                    branch_bytes.next_power_of_two()
-                };
+                let capacity = (8 * rows).max(REPORT_CAPACITY).next_power_of_two();
                 (String::with_capacity(capacity), 0)
             };
         let result = write_report(

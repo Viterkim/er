@@ -29,7 +29,7 @@ use core::{
     ops::Deref,
 };
 #[cfg(feature = "stack_traces")]
-use std::backtrace::Backtrace;
+use std::{backtrace::Backtrace, path};
 
 pub fn push_save(sub: &mut Vec<ErSub>, save: Option<ErSaved>) {
     if let Some(save) = save {
@@ -917,6 +917,7 @@ where
     }
 }
 impl<E: IntoErBranch<Input>, Input> IntoErBranch<Input> for ErSavedResult<E> {
+    const UNLOCKS: bool = E::UNLOCKS;
     type Error = E::Error;
 
     fn er_error(&self) -> &E::Error {
@@ -973,7 +974,14 @@ fn er_source(file: &str) -> bool {
     let here = file!().replace('\\', "/");
     let root = here.strip_suffix("impls/saved.rs").unwrap_or(&here);
     let root = root.trim_start_matches("./");
-    let file = file.replace('\\', "/");
+    let mut file = file.replace('\\', "/");
+
+    // Backtrace prints files under the current dir as `./src/..`
+    if file.starts_with("./")
+        && let Ok(absolute) = path::absolute(&file)
+    {
+        file = absolute.to_string_lossy().replace('\\', "/");
+    }
 
     if root == "src/" {
         let manifest = env!("CARGO_MANIFEST_DIR").replace('\\', "/");

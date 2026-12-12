@@ -1,7 +1,5 @@
 use crate::internal::caller_location;
-use crate::{
-    ErBranch, ErContextExt, ErInput, ErIteratorExt, ErMake, ErResult, ErSub, ErTree, aggregate,
-};
+use crate::{ErBranch, ErContextExt, ErInput, ErIteratorExt, ErMake, ErResult, ErSub, ErTree};
 use core::error::Error;
 
 #[cold]
@@ -18,7 +16,10 @@ where
     A: Error + 'static,
 {
     let mut sub = alloc::vec![ErSub::Branch(source)];
-    aggregate::append(&mut sub, remaining);
+    for error in remaining.filter_map(Result::err) {
+        sub.push(ErSub::Branch(error.into_er_input()));
+    }
+
     ErTree {
         top: error.er_make(),
         src_location: caller_location(),
@@ -101,7 +102,10 @@ where
         let failure = match collected {
             Ok(values) => match remaining.find_map(Result::err) {
                 Some(failure) => {
-                    drop(values);
+                    if !E::UNLOCKS {
+                        drop(values);
+                    }
+
                     failure.into_er_input()
                 }
                 None => {

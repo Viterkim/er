@@ -16,7 +16,7 @@ You need the name `er` on the left so the derives can find it. If you call it `e
 
 [GitHub Repo](https://github.com/Viterkim/er)
 
-[Er usage and examples](https://docs.rs/er/0.11.0/er/)
+[Er usage and examples](https://docs.rs/er/0.11.1/er/)
 
 [er-unsync on crates.io](https://crates.io/crates/er-unsync)
 

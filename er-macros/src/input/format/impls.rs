@@ -10,12 +10,26 @@ use std::collections::HashMap;
 use syn::{Error, Ident, LitStr, Result};
 
 impl Formats {
-    pub fn parse(options: &FormatOptions, fields: &[Field<'_>]) -> Result<Self> {
+    pub fn parse(
+        options: &FormatOptions,
+        fields: &[Field<'_>],
+        variant: Option<&Ident>,
+    ) -> Result<Self> {
+        let parse_body = |value: Option<&FormatValue>| -> Result<_> {
+            Ok(match value {
+                Some(FormatValue::Literal(literal)) => Some(FormatBody::Template(Format::parse(
+                    literal, fields, variant,
+                )?)),
+                Some(FormatValue::Function(path)) => Some(FormatBody::Function(path.clone())),
+                None => None,
+            })
+        };
+
         Ok(Self {
-            shared: parse_body(options.shared.as_ref(), fields)?,
-            display: parse_body(options.display.as_ref(), fields)?,
-            display_alt: parse_body(options.display_alt.as_ref(), fields)?,
-            debug: parse_body(options.debug.as_ref(), fields)?,
+            shared: parse_body(options.shared.as_ref())?,
+            display: parse_body(options.display.as_ref())?,
+            display_alt: parse_body(options.display_alt.as_ref())?,
+            debug: parse_body(options.debug.as_ref())?,
         })
     }
 
@@ -32,22 +46,16 @@ impl Formats {
         }
     }
 
+    pub fn shared_display(&self) -> bool {
+        self.display.is_none() && self.display_alt.is_none() && self.debug.is_none()
+    }
+
     pub fn outputs(&self) -> &'static [Output] {
         if self.display_alt.is_some() {
             &[Output::Display, Output::DisplayAlt, Output::Debug]
         } else {
             &[Output::Display, Output::Debug]
         }
-    }
-}
-
-pub fn parse_body(value: Option<&FormatValue>, fields: &[Field<'_>]) -> Result<Option<FormatBody>> {
-    match value {
-        Some(FormatValue::Literal(literal)) => {
-            Ok(Some(FormatBody::Template(Format::parse(literal, fields)?)))
-        }
-        Some(FormatValue::Function(path)) => Ok(Some(FormatBody::Function(path.clone()))),
-        None => Ok(None),
     }
 }
 
@@ -89,7 +97,7 @@ impl FormatTrait {
 }
 
 impl Format {
-    pub fn parse(literal: &LitStr, fields: &[Field<'_>]) -> Result<Self> {
+    pub fn parse(literal: &LitStr, fields: &[Field<'_>], variant: Option<&Ident>) -> Result<Self> {
         let mut named_fields = HashMap::new();
         for (index, field) in fields.iter().enumerate() {
             if let Some(name) = &field.item.ident {
@@ -99,6 +107,7 @@ impl Format {
 
         let mut parser = FormatParser {
             span: literal.span(),
+            variant,
             fields,
             named_fields,
             next_implicit: 0,
@@ -157,6 +166,12 @@ impl FormatParser<'_, '_> {
             let field = name.strip_prefix("r#").unwrap_or(name);
 
             return self.named_fields.get(field).copied().ok_or_else(|| {
+                if let Some(variant) = self.variant {
+                    return Error::new(
+                        self.span,
+                        format!("`{variant}` has no `{name}` field, put the format on the variants that have it"),
+                    );
+                }
                 Error::new(
                     self.span,
                     format!("there's no field `{name}` here, check the spelling"),
@@ -173,7 +188,11 @@ impl FormatParser<'_, '_> {
             return Ok(index);
         }
 
-        let message = if self.fields.iter().any(|field| field.item.ident.is_some()) {
+        let message = if let Some(variant) = self.variant {
+            format!(
+                "`{variant}` has no tuple field `{index}`, put the format on the variants that have it"
+            )
+        } else if self.fields.iter().any(|field| field.item.ident.is_some()) {
             format!(
                 "there's no field `{index}` here, these fields have names, use the one you meant"
             )

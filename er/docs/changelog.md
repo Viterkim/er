@@ -1,3 +1,25 @@
+# 0.11.1
+
+Added the alias `ErSplit<T, E>` for `Result<T, (E, String)>`. It's just an alias, and won't leak to users if you are a lib.
+
+Docs changes (like `.er_fix()` is in the docs now (examples.md etc), for foreign errors er can't keep).
+
+In `main() -> ErMain` you can just `?` a `Result<_, (MyError, String)>` and it'll print the report. With `.er(())?` you don't get `MainError` on top of a single error anymore.
+
+Added `er::prelude` for clippy pedantic projects.
+
+`er_bail!("missing {}", path)` is a compile error. The second arg is for sub errors, use fields like `er_bail!((path, "missing"))`.
+
+A `pub` struct gets a `pub fn new` and `.er(..)` even with private fields now. Use `#[er(no_new)]` to skip both.
+
+Fixed a possible deadlock in `er_try!` with 5+ items (or a panic with `borrow_mut()`).
+
+Fixed `.er_find_all()` sometimes missing errors in shared trees.
+
+Fixed stack traces starting with a bunch of er's own functions when you ran the program from your home folder (own code now).
+
+Various fixes, better compile errors and performance improvements.
+
 # 0.11.0
 
 `er_all!`, `er_add!`, `er_new!` and `er_bail!` support `#[cfg(..)]` on list items like an array does.
