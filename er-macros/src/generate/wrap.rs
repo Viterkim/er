@@ -1,4 +1,4 @@
-use super::replace_self::ReplaceSelf;
+use super::{allowed_lints, replace_self::ReplaceSelf};
 use crate::input::attrs::{WrapOptions, WrapOutput};
 use crate::names::{binding, identifiers, shield_bindings};
 use proc_macro2::TokenStream;
@@ -29,6 +29,7 @@ pub fn expand(
         None => format_ident!("{}Wrap", error),
     };
     let visibility = &input.vis;
+    let allowed = allowed_lints(input);
 
     let (_, type_generics, _) = input.generics.split_for_impl();
     let stored: Type = parse_quote!(#error #type_generics);
@@ -206,11 +207,13 @@ pub fn expand(
     quote! {
         /// Your tree, in a type you can implement foreign traits on.
         #std_error_docs
+        #allowed
         #[must_use]
         #visibility struct #wrap #declaration #where_clause {
             /// The wrapped error tree.
             pub tree: #inner,
         }
+        #allowed
         const _: () = {
             #shields
             extern crate alloc as #alloc;

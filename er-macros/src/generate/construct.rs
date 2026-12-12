@@ -1,4 +1,4 @@
-use super::{impl_scope, replace_self::ReplaceSelf};
+use super::{allowed_lints, impl_scope, replace_self::ReplaceSelf};
 use crate::fields::{FieldValue, option_inner, with_fields};
 use crate::input::{Case, Constructors, Field, Input, attrs::FieldDefault, format::FormatBody};
 use crate::names::{binding, is_snake_case, plain, shield_bindings, snake_case};
@@ -177,10 +177,12 @@ fn methods<'a>(
     }
 
     let import = (needs_into && import_into).then(|| quote! { use ::core::convert::Into; });
+    let allowed = allowed_lints(input.item);
     let methods = Group::new(Delimiter::Brace, methods);
     Ok((
         quote! {
             #import
+            #allowed
             #[automatically_derived]
             impl #impl_generics #name #type_generics #where_clause #methods
         },
@@ -311,7 +313,7 @@ pub fn scoped(input: &Input<'_>, field_names: &[Ident], items: TokenStream) -> T
     // A field named `check` imports `drop as check`. Keep it out of user code like `#[er(default = check())]`.
     let shields = shield_bindings(field_names);
     if has_user_code(input) {
-        impl_scope([shields, items])
+        impl_scope(input.item, [shields, items])
     } else {
         [shields, items].into_iter().collect()
     }

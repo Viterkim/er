@@ -11,7 +11,7 @@ use crate::{
 };
 use proc_macro2::{Delimiter, Group, TokenStream};
 use quote::quote;
-use syn::DeriveInput;
+use syn::{DeriveInput, Meta};
 
 pub fn expand(item: &DeriveInput) -> syn::Result<TokenStream> {
     let input = Input::parse(item)?;
@@ -30,13 +30,32 @@ pub fn expand(item: &DeriveInput) -> syn::Result<TokenStream> {
         None => TokenStream::new(),
     };
 
-    let mut output = impl_scope([shields, formatting, error, constructor_impls, warnings]);
+    let mut output = impl_scope(
+        item,
+        [shields, formatting, error, constructor_impls, warnings],
+    );
     output.extend(constructors);
     output.extend(wrap);
     Ok(output)
 }
 
-pub fn impl_scope(items: impl IntoIterator<Item = TokenStream>) -> TokenStream {
+pub fn impl_scope(item: &DeriveInput, items: impl IntoIterator<Item = TokenStream>) -> TokenStream {
+    let allowed = allowed_lints(item);
     let body = Group::new(Delimiter::Brace, items.into_iter().collect());
-    quote!(const _: () = #body;)
+    quote!(#allowed const _: () = #body;)
+}
+
+pub fn allowed_lints(item: &DeriveInput) -> TokenStream {
+    let mut allowed = TokenStream::new();
+    for attr in &item.attrs {
+        // An `expect` on generated code would complain when the lint isn't in there.
+        if (attr.path().is_ident("allow") || attr.path().is_ident("expect"))
+            && let Meta::List(list) = &attr.meta
+        {
+            let lints = &list.tokens;
+            allowed.extend(quote!(#[allow(#lints)]));
+        }
+    }
+
+    allowed
 }
