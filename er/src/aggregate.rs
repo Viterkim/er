@@ -19,6 +19,10 @@ use core::{fmt, mem};
 // Batch macros evaluate the whole top expression on failure, so even an owned field is lazy.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "use your error's fields in order, or a finished error",
+    label = "like `(path, 85)` or `MyErr::new(path, 85)`"
+)]
 pub trait ErBatchTop<A, Mode> {
     #[track_caller]
     fn into_batch_top(self) -> ErTree<A>;
@@ -52,7 +56,8 @@ impl<A, F: FnOnce(()) -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErFields, 
 
 #[diagnostic::on_unimplemented(
     message = "use errors, Results, an iterator or a Vec here, not `{Self}`",
-    label = "use `.into_iter()` for other collections",
+    label = "for fields, use `er_bail!((path, line))` or `er_new!((path, line))`",
+    note = "use `.into_iter()` for other collections",
     note = "data like an `ErPanic` should be a field on your error, `.er_val(|panic| (name, panic))`"
 )]
 #[doc(hidden)]
@@ -202,17 +207,20 @@ impl<T, E: ErInput<I>, I> ErListItem<Result<T, E>, u8, (ErAllResult, I)> for i32
 
 #[cfg(feature = "macros")]
 #[doc(hidden)]
-#[cold]
 #[inline(always)]
 #[track_caller]
-pub fn add_failure<E: ErInput<I>, I>(
-    branches: Option<Vec<ErSub>>,
+pub fn push_result<T, E: ErInput<I>, I>(
+    result: Result<T, E>,
+    branches: &mut Vec<ErSub>,
     remaining: usize,
-    error: E,
-) -> Vec<ErSub> {
-    let mut list = branches.unwrap_or_else(|| Vec::with_capacity(remaining));
-    append(&mut list, error);
-    list
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            add_list_item(0u8, branches, error, remaining);
+            None
+        }
+    }
 }
 
 /// `er_all!` with a Vec or an iterator.
@@ -264,7 +272,7 @@ fn push_branch(branches: &mut Vec<ErSub>, branch: ErBranch) {
 #[inline(never)]
 fn reserve_branches_count(branches: &mut Vec<ErSub>, count: usize) {
     if branches.capacity() == 0 {
-        branches.reserve_exact(count);
+        *branches = Vec::with_capacity(count);
     } else {
         branches.reserve(count);
     }
@@ -346,30 +354,13 @@ pub fn append<R: ErAllItem<Mode>, Mode, Kind>(
 ) {
     let results = results.er_items();
     if R::ALWAYS_ERROR {
-        let count = results.size_hint().0;
-        reserve_branches_count(branches, count);
-        if count > 1 {
-            append_known_branches(branches, results);
-            return;
-        }
+        // Even reserving 1 is faster for `er_bail!(top, cause)`.
+        reserve_branches_count(branches, results.size_hint().0);
     }
 
     for result in results {
         if let Err(branch) = result.er_all_item() {
             push_branch(branches, branch);
-        }
-    }
-}
-
-#[inline(never)]
-#[track_caller]
-fn append_known_branches<R: ErAllItem<Mode>, Mode>(
-    branches: &mut Vec<ErSub>,
-    results: impl Iterator<Item = R>,
-) {
-    for result in results {
-        if let Err(branch) = result.er_all_item() {
-            branches.push(ErSub::Branch(branch));
         }
     }
 }
@@ -382,6 +373,26 @@ pub fn try_all_1<A>(result: Result<A, ErBranch>) -> Result<(A,), Vec<ErSub>> {
         Ok(value) => Ok((value,)),
         Err(branch) => Err(alloc::vec![ErSub::Branch(branch)]),
     }
+}
+
+macro_rules! try_values {
+    ($($name:ident: $($value:ident $result:ident),+;)+) => {$(
+        #[cfg(feature = "macros")]
+        #[doc(hidden)]
+        #[inline(always)]
+        pub fn $name<$($value),+>($($result: Option<$value>),+) -> Option<($($value,)+)> {
+            match ($($result,)+) {
+                ($(Some($result),)+) => Some(($($result,)+)),
+                _ => None,
+            }
+        }
+    )+};
+}
+
+try_values! {
+    try_values_2: A a, B b;
+    try_values_3: A a, B b, C c;
+    try_values_4: A a, B b, C c, D d;
 }
 
 macro_rules! try_all {

@@ -10,7 +10,7 @@ error: give it a format string like `"couldn't open {path}"` or a function like 
 8 | #[er(fmt = 7)]
   |            ^
 
-error: `fmt` doesn't go on the enum itself, put it on each variant that needs one
+error: put the format string on each variant that needs it, or use a function like `#[er(fmt = Self::describe)]` on the enum
   --> tests/fail/custom_format.rs:12:12
    |
 12 | #[er(fmt = "enum")]

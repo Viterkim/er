@@ -20,14 +20,13 @@ pub struct Case<'a> {
     pub shape: &'a syn::Fields,
     pub fields: Vec<Field<'a>>,
     pub formats: Formats,
-    pub constructors: Constructors<'a>,
+    pub constructors: Constructors,
     pub default_variant: bool,
 }
 
 #[derive(Clone, Copy)]
-pub enum Constructors<'a> {
+pub enum Constructors {
     TypeVisibility,
-    Restricted(&'a syn::Visibility),
     NonExhaustive,
     Disabled,
 }

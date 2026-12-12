@@ -88,8 +88,8 @@ impl ErBailTree<ErTestFailure> for ErTree<ErBranch> {
 
 #[cfg(feature = "macros")]
 #[track_caller]
-pub fn expect_error<T, E>(result: Result<T, E>) -> ErTest<E> {
-    match result {
+pub fn expect_error<E>(result: impl crate::ErValueExt<Err = E>) -> ErTest<E> {
+    match result.er_value_input() {
         Err(error) => Ok(error),
         Ok(_) => Err(ErTestFailure::from(ErTestUnexpectedOk)),
     }

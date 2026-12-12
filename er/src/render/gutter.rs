@@ -2,6 +2,7 @@ use super::Gutter;
 use core::fmt;
 
 impl Gutter {
+    #[inline]
     pub fn branch(
         &mut self,
         writer: &mut (impl fmt::Write + ?Sized),
@@ -24,6 +25,7 @@ impl Gutter {
         Ok(padded)
     }
 
+    #[cold]
     fn deep_branch(
         &mut self,
         writer: &mut (impl fmt::Write + ?Sized),

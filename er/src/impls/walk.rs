@@ -100,8 +100,9 @@ impl<'a> Iterator for ErWalkTree<'a> {
         self.0.size_hint()
     }
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
+        self.0.next_report_row()
     }
 }
 
@@ -140,10 +141,11 @@ impl<'a> ErEvents<'a> {
         Self::from_level(error, ErLevel::new(sub), location)
     }
 
+    #[inline]
     pub(crate) fn next_report_row(&mut self) -> Option<ErWalkItem<'a>> {
         if self.next_error.is_none() && !self.shared.show_marker {
             let mut siblings = self.branches.siblings;
-            if let Some(ErSub::Branch(branch)) = siblings.pop_front() {
+            if let Some((ErSub::Branch(branch), is_last)) = siblings.pop_front_with_last() {
                 let (error, below) = branch.stored_view();
                 if below.is_empty() {
                     let index = self.next_index;
@@ -174,7 +176,7 @@ impl<'a> ErEvents<'a> {
                         index,
                         parent: Some(self.branches.parent),
                         depth,
-                        is_last: siblings.is_empty(),
+                        is_last,
                         src_location: branch.src_location,
                         source_truncated,
                     }));
@@ -322,15 +324,14 @@ impl<'a> ErBranches<'a> {
         Self {
             branches,
             pending: Vec::new(),
-            shared: SharedExpansions::default(),
-            once: false,
+            seen: None,
         }
     }
 
     #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
     pub(crate) fn once(sub: &'a [ErSub]) -> Self {
         Self {
-            once: true,
+            seen: Some(Seen::default()),
             ..Self::new(sub)
         }
     }
@@ -348,15 +349,11 @@ impl<'a> ErBranches<'a> {
         };
 
         let (error, mut below) = branch.stored_view();
-        if !below.frozen.is_empty() {
-            let skip = if self.once {
-                shared_address(branch).is_some_and(|address| !self.shared.seen.insert(address))
-            } else {
-                self.shared.omit_children(branch)
-            };
-            if skip {
-                below.frozen = &[];
-            }
+        if let Some(seen) = &mut self.seen
+            && !below.frozen.is_empty()
+            && shared_address(branch).is_some_and(|address| !seen.insert(address))
+        {
+            below.frozen = &[];
         }
         if !below.is_empty() {
             let rest = mem::replace(&mut self.branches, below);
@@ -450,7 +447,7 @@ impl<'a, T> ErFindAll<'a, T> {
     pub(crate) fn first_level(level: ErLevel<'a>) -> Self {
         Self {
             branches: ErBranches {
-                once: true,
+                seen: Some(Seen::default()),
                 ..ErBranches::from_level(level)
             },
             ..Self::below(&[])

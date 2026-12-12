@@ -13,7 +13,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use syn::{Fields, GenericArgument, PathArguments, Type, parse_quote, visit::Visit as _};
+use syn::{
+    Fields, GenericArgument, PathArguments, Type, parse_quote, spanned::Spanned as _,
+    visit::Visit as _,
+};
 
 pub fn implementation(
     input: &Input<'_>,
@@ -381,11 +384,12 @@ pub fn value(
         return (ty_target, converted, Some(ty.clone()));
     }
 
+    let as_source = syn::Ident::new("__er_as_source", ty.span());
     (
         ty.clone(),
         quote! {{
             let #source_ref(#source) = (&#source_ref(#reference)).__er_source_option()?;
-            #source_ref::__er_finish((&#source_ref(#source)).__er_as_source())
+            #source_ref::__er_finish((&#source_ref(#source)).#as_source())
         }},
         None,
     )

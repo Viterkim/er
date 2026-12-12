@@ -147,9 +147,8 @@ pub fn expand(
 
     let std_error_docs = options.std_error.then(|| {
         quote! {
-            /// Take the tree out with `.er_tree()` on a Result with this error, or on the error itself, then use
-            /// the normal methods. A plain `.er()` or `.er_with()` boxes the Wrap, so error searches can't see
-            /// inside it.
+            /// Use `.er_tree().er(..)` or you box the whole Wrap and `.er_find()` won't see inside it.
+            /// Same goes for `.er_with()` on a Result. On the Wrap itself `.er_with()` takes the tree out for you.
         }
     });
 

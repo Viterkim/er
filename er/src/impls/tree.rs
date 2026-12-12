@@ -36,7 +36,7 @@ impl<E: Error + 'static> ErTree<E> {
     where
         E: Into<ErBoxError>,
     {
-        self.into_branch(Into::into)
+        IntoErBranch::into_er_branch(self)
     }
 
     /// Returns the FIRST match.
@@ -73,7 +73,7 @@ impl<'a> InternalReport<'a> {
         find_here(self.top).or_else(|| find_below(ErLevel::new(self.sub)))
     }
 }
-impl<E: Error + Into<ErBoxError> + 'static, Fields> ErTreeContext<(Fields, ())> for ErTree<E> {
+impl<E: Into<ErBoxError>, Fields> ErTreeContext<(Fields, ())> for ErTree<E> {
     type Fields = Fields;
 
     #[inline]
@@ -82,6 +82,7 @@ impl<E: Error + Into<ErBoxError> + 'static, Fields> ErTreeContext<(Fields, ())> 
         with_source(error, self)
     }
 }
+#[cfg(er_unsync)]
 #[diagnostic::do_not_recommend]
 impl<E, Fields> ErTreeContext<(Fields, ErBoxedInput)> for ErTree<E>
 where
@@ -328,7 +329,7 @@ impl<E: Error + 'static> From<E> for ErTree<E> {
         Self::from_top(error)
     }
 }
-impl<E: Error + Into<ErBoxError> + 'static> IntoErBranch for ErTree<E> {
+impl<E: Into<ErBoxError>> IntoErBranch for ErTree<E> {
     type Error = E;
 
     fn er_error(&self) -> &E {
@@ -337,15 +338,16 @@ impl<E: Error + Into<ErBoxError> + 'static> IntoErBranch for ErTree<E> {
 
     #[inline]
     fn into_er_branch(self) -> ErBranch {
-        ErTree::into_er_branch(self)
+        self.into_branch(Into::into)
     }
 }
-impl<E: Error + Into<ErBoxError> + 'static> ErInputMut for ErTree<E> {
+impl<E: Into<ErBoxError>> ErInputMut for ErTree<E> {
     fn er_input_error_mut(&mut self) -> &mut E {
         &mut self.top
     }
 }
 
+#[cfg(er_unsync)]
 macro_rules! boxed_top {
     ($top:ty) => {
         impl IntoErBranch<ErBoxedInput> for ErTree<$top> {
@@ -367,7 +369,6 @@ macro_rules! boxed_top {
         }
     };
 }
-boxed_top!(ErBoxError);
 #[cfg(er_unsync)]
 boxed_top!(Box<dyn Error + Send + Sync>);
 #[cfg(er_unsync)]
@@ -399,8 +400,9 @@ where
 }
 
 // Weird on purpose, `Box::new([branch])` and a Vec are both slower here.
+// `inline(never)` is slower too, it copies the tree first.
 #[cold]
-#[inline(never)]
+#[inline]
 #[track_caller]
 fn boxed_sub<Input>(source: impl ErInput<Input>) -> Box<[ErSub]> {
     let list = Box::<[ErSub; 1]>::new_uninit();

@@ -1,9 +1,11 @@
-use crate::impls::saved::ErOwnedFailure;
+use crate::impls::saved::{ErOwnedFailure, ReportText, append_saved_slices};
 use crate::{
     ErBranch, ErFields, ErFromFields, ErInputMut, ErMainError, ErMainFailure, ErMainInput,
-    ErMainSource, ErReportError, ErTree, IntoErBranch, IntoErTree,
+    ErMainSource, ErReportError, ErSub, ErTree, IntoErBranch, IntoErSnapshot, IntoErTree,
+    IntoErTreeRef,
 };
-use core::{error::Error, fmt};
+use alloc::{string::String, vec::Vec};
+use core::{error::Error, fmt, slice};
 
 impl<E, X: ErMainInput<E>> From<X> for ErMainFailure<E> {
     #[cfg_attr(feature = "src_locations", track_caller)]
@@ -25,9 +27,53 @@ impl<E: Error + 'static> ErMainInput<E> for E {
         ErTree::from(self)
     }
 }
+impl<E: Error + 'static> From<(E, String)> for ErMainFailure {
+    #[cfg_attr(feature = "src_locations", track_caller)]
+    fn from(pair: (E, String)) -> Self {
+        Self {
+            tree: ErTree::new(ErMainError, ReportText(pair.into_er_report_text())),
+        }
+    }
+}
+impl fmt::Display for ReportText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+impl Error for ReportText {}
 impl<E: ErReportError<()>> fmt::Debug for ErMainFailure<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.tree.internal_report(), formatter)
+        let saved: Vec<_>;
+        let mut report = self.tree.internal_report();
+
+        if report.top.is::<ErMainError>()
+            && let [ErSub::Branch(only), rest @ ..] = report.sub
+            && rest.iter().all(|item| item.as_saved().is_some())
+        {
+            saved = rest
+                .iter()
+                .filter_map(ErSub::as_saved)
+                .map(slice::from_ref)
+                .collect();
+
+            if let Some(text) = only.error.downcast_ref::<ReportText>() {
+                return formatter.write_str(&append_saved_slices(text.0.clone(), &saved));
+            }
+
+            let (error, below) = only.stored_view();
+            if below.frozen.is_empty() || below.local.is_empty() {
+                report.top = error;
+                report.sub = if below.local.is_empty() {
+                    below.frozen
+                } else {
+                    below.local
+                };
+                report.src_location = only.src_location.or(report.src_location);
+                report.extra = &saved;
+            }
+        }
+
+        fmt::Display::fmt(&report, formatter)
     }
 }
 impl<E> IntoErTree for ErMainFailure<E> {
@@ -35,6 +81,13 @@ impl<E> IntoErTree for ErMainFailure<E> {
 
     fn into_er_tree(self) -> ErTree<E> {
         self.tree
+    }
+}
+impl<'a, E> IntoErTreeRef<'a> for &'a ErMainFailure<E> {
+    type Error = E;
+
+    fn into_er_tree_ref(self) -> &'a ErTree<E> {
+        &self.tree
     }
 }
 impl<E> ErOwnedFailure for ErMainFailure<E> {

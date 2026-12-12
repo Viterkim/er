@@ -269,12 +269,16 @@ pub trait ErResultExt<Input = ()> {
 }
 
 /// Take a Result's error by value.
+#[diagnostic::on_unimplemented(
+    message = "use a `Result` here, not `{Self}`",
+    label = "pass the Result before calling `.err()`"
+)]
 pub trait ErValueExt {
     type Ok;
     type Err;
 
     /// Fix up a foreign error before it goes in the tree, like one that borrows your input, er can't keep that.
-    /// Unlike `map_err` it never sees the tree, so you can't lose it by accident.
+    /// Unlike `map_err` it won't compile on an `ErResult`, so you can't lose the tree by accident.
     ///
     /// ```rust,ignore
     /// ArrayString::<16>::try_from(name).er_fix(CapacityError::simplify).er(name.len())?; // The error borrows name
@@ -330,14 +334,14 @@ pub trait ErIteratorExt<Mode, Input = ()>: Sized {
     #[track_caller]
     fn er_collect<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
-        C: FromIterator<Self::Ok>,
+        C: FromIterator<Self::Ok>, // Got `!`? Try `let x: Vec<_> = ...`
         A: Error + 'static;
 
     /// Go through the whole iterator and keep every error, dropping the oks if anything fails.
     #[track_caller]
     fn er_collect_all<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
-        C: FromIterator<Self::Ok>,
+        C: FromIterator<Self::Ok>, // Got `!`? Try `let x: Vec<_> = ...`
         A: Error + 'static;
 }
 
@@ -593,13 +597,27 @@ pub trait IntoErSnapshot<Input = ()> {
 pub trait ErTestExt<Input = ()> {
     type Ok;
 
-    /// A None fails with "Option was None" and this line, and so does `Err(())`.
+    /// `None` fails with "Option was None" and this line.
     /// When you call another test helper, a plain `?` keeps its line and `.er_test()?` adds this one too.
     #[track_caller]
     fn er_test(self) -> ErTest<Self::Ok>;
 }
 
 /// Turns an error or tree into a branch.
+#[cfg_attr(
+    not(er_unsync),
+    diagnostic::on_unimplemented(
+        message = "`{Self}` should own its data and be `Send + Sync` to go below another error",
+        label = "if the top error holds an `Rc`, use `Arc` or er-unsync"
+    )
+)]
+#[cfg_attr(
+    er_unsync,
+    diagnostic::on_unimplemented(
+        message = "`{Self}` should own its data to go below another error",
+        label = "use owned data, like a `String` instead of a `&str`"
+    )
+)]
 pub trait IntoErBranch<Input = ()> {
     #[doc(hidden)]
     const PLAIN: bool = false;

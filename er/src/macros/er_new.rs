@@ -16,11 +16,8 @@ macro_rules! er_new {
             ),
         )
     }};
-    (|_| $fields:expr, [$($result:expr),* $(,)?] $(,)?) => {{
-        $crate::er_add!($crate::er_new!(|_| $fields), [$($result),*])
-    }};
-    (|_| $fields:expr, $results:expr $(,)?) => {{
-        $crate::er_add!($crate::er_new!(|_| $fields), $results)
+    (|_| $fields:expr, $($items:tt)+) => {{
+        $crate::__er_add_tree!($crate::er_new!(|_| $fields), $($items)+)
     }};
     (|| $top:expr $(,)?) => {{
         $crate::er_new!($crate::er_internal::ready_factory(|| $top))
@@ -40,10 +37,7 @@ macro_rules! er_new {
                 .__er_finish(),
         )
     }};
-    ($top:expr, [$($result:expr),* $(,)?] $(,)?) => {{
-        $crate::er_add!($crate::er_new!($top), [$($result),*])
-    }};
-    ($top:expr, $results:expr $(,)?) => {{
-        $crate::er_add!($crate::er_new!($top), $results)
+    ($top:expr, $($items:tt)+) => {{
+        $crate::__er_add_tree!($crate::er_new!($top), $($items)+)
     }};
 }

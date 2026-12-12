@@ -3,7 +3,6 @@ pub mod body;
 use crate::generate::{construct, impl_scope, warnings::warnings};
 use crate::input::{
     Input,
-    attrs::FieldMode,
     bounds::format_generics,
     format::{FormatBody, Output},
 };
@@ -79,7 +78,7 @@ pub fn implementations(
         }
 
         for (index, field) in case.fields.iter().enumerate() {
-            if field.options.mode == FieldMode::Normal && field.used_in_format {
+            if field.used_in_format {
                 max_fields = max_fields.max(index + 1);
             }
         }
@@ -89,12 +88,7 @@ pub fn implementations(
         .collect();
     bindings.extend(field_locals.iter().cloned());
 
-    let shared_display = input.cases.iter().all(|case| {
-        case.formats.display.is_none()
-            && case.formats.display_alt.is_none()
-            && case.formats.debug.is_none()
-    });
-    if shared_display {
+    if input.cases.iter().all(|case| case.formats.shared_display()) {
         let body = body::debug(input, formatter, &field_locals);
         return quote! {
             impl #display_impl ::core::fmt::Debug for #name #type_generics #display_where {

@@ -16,10 +16,17 @@ pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
 
         Ok(quote! {{
             #shield
-            let #error = #path::er_internal::ErAssertInput::test_err(0, #result)?;
-            if !::core::matches!(#path::er_internal::ErInput::er_input_error(&#error.0), #pattern) {
+            use #path::er_internal::ErNewPass as _;
+
+            let #error = #path::er_internal::impls::testing::expect_error(#result)?;
+            let #error = #path::er_internal::ErNew(#error).__er_tree();
+
+            if !::core::matches!(
+                #path::er_internal::ErAssertInput::top(&#error.0, 0, #error.__er_assert_top()),
+                #pattern
+            ) {
                 return ::core::result::Result::Err(::core::convert::From::from(
-                    #path::ErTestFailure::__er_expected(#error.0, ::core::stringify!(#pattern)),
+                    #path::er_internal::ErAssertInput::wrong(#error.0, 0, ::core::stringify!(#pattern)),
                 ));
             }
         }})

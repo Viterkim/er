@@ -62,14 +62,19 @@ fn methods<'a>(
     let mut method_names = HashSet::with_capacity(variants.len());
     let mut default_case = None;
     let must_use = quote!(#[must_use]);
-    let into = quote!(::core::convert::Into);
+    let import_into = !input.scope_names.opaque && !input.names.contains("Into");
+    let into = if import_into {
+        quote!(Into)
+    } else {
+        quote!(::core::convert::Into)
+    };
+    let mut needs_into = false;
     let er_path = &input.options.er_path;
     let option = quote!(#er_path::er_internal::ErOptionField);
 
     for case in &input.cases {
         let vis = match case.constructors {
             Constructors::TypeVisibility => &input.item.vis,
-            Constructors::Restricted(vis) => vis,
             Constructors::Disabled | Constructors::NonExhaustive => continue,
         };
         let (doc, method, target) = if let Some(variant) = case.variant {
@@ -107,11 +112,14 @@ fn methods<'a>(
             let ty = &field.item.ty;
             if field.options.exact {
                 parameters.push(quote!(#argument: #ty));
-            } else if let Some(inner) = option_inner(ty).filter(|_| field.options.takes_inner) {
+            } else if field.options.takes_inner
+                && let Some(inner) = option_inner(ty)
+            {
                 let mode = binding(&input.names, &format!("__ErMode{index}"));
                 parameters.push(quote!(#argument: impl #option<#inner, #mode>));
                 modes.push(mode);
             } else {
+                needs_into = true;
                 parameters.push(quote!(#argument: impl #into<#ty>));
             }
             arguments.push(Some(argument));
@@ -122,7 +130,15 @@ fn methods<'a>(
             .iter()
             .zip(&arguments)
             .map(|(field, argument)| match argument {
-                None => FieldValue::Tokens(quote!(::core::panic::Location::caller())),
+                None => {
+                    let ty = &field.item.ty;
+                    let location = binding(&input.names, "__er_location");
+                    bindings.push(location.clone());
+                    FieldValue::Tokens(quote!({
+                        let #location: #ty = ::core::panic::Location::caller();
+                        #location
+                    }))
+                }
                 Some(argument) if field.options.exact => FieldValue::Binding(argument),
                 Some(argument) if field.options.takes_inner => {
                     FieldValue::Tokens(quote!(#option::er_option(#argument)))
@@ -133,8 +149,7 @@ fn methods<'a>(
 
         let tracking = caller_tracking(case);
         let body = with_fields(case, target, &values);
-        let case_arguments: Vec<_> = arguments.into_iter().flatten().collect();
-        bindings.extend(case_arguments.iter().cloned());
+        bindings.extend(arguments.iter().flatten().cloned());
         let wide = (parameters.len() > 7).then(|| quote!(#[allow(clippy::too_many_arguments)]));
         let modes = (!modes.is_empty()).then(|| quote!(<#(#modes),*>));
 
@@ -148,13 +163,11 @@ fn methods<'a>(
             }
         });
 
-        if matches!(case.constructors, Constructors::TypeVisibility)
-            && (case.variant.is_none() || case.default_variant)
-        {
+        if case.variant.is_none() || case.default_variant {
             default_case = Some(DefaultCase {
                 case,
                 method,
-                arguments: case_arguments,
+                arguments: arguments.into_iter().flatten().collect(),
             });
         }
     }
@@ -163,9 +176,11 @@ fn methods<'a>(
         return Ok((TokenStream::new(), default_case));
     }
 
+    let import = (needs_into && import_into).then(|| quote! { use ::core::convert::Into; });
     let methods = Group::new(Delimiter::Brace, methods);
     Ok((
         quote! {
+            #import
             #[automatically_derived]
             impl #impl_generics #name #type_generics #where_clause #methods
         },
@@ -234,13 +249,25 @@ fn from_fields(
 
     let pattern = tuple_input(arguments);
     let defaults = from_defaults(input, case, er_path, bindings, &fields);
-    let form = form_with(quote!(#er_path::er_internal::ErFields), er_path, &modes);
-    let field_target = field_target(input, er_path, &form, &modes);
+    let form = if modes.is_empty() {
+        TokenStream::new()
+    } else {
+        let form = form_with(quote!(#er_path::er_internal::ErFields), er_path, &modes);
+        quote!(, #form)
+    };
+    let field_target = if fields.is_empty() && !input.names.contains("Self") {
+        quote! {
+            impl #impl_generics #er_path::er_internal::ErFieldsFor<#name #type_generics>
+                for #er_path::er_internal::ErFieldInput<()> #where_clause {}
+        }
+    } else {
+        field_target(input, er_path, &form, &modes)
+    };
 
     let fields = quote! {
         #field_target
         #[automatically_derived]
-        impl #impl_generics #er_path::er_internal::ErFromFields<#payload, #form> for #name #type_generics #where_clause {
+        impl #impl_generics #er_path::er_internal::ErFromFields<#payload #form> for #name #type_generics #where_clause {
             #[inline]
             #tracking
             fn er_from_fields(#pattern: #payload) -> Self {
@@ -321,9 +348,9 @@ fn field_target(
         .flat_map(|clause| &clause.predicates);
 
     quote! {
-        impl #impl_generics #er_path::er_internal::ErFieldsFor<#target, #form>
+        impl #impl_generics #er_path::er_internal::ErFieldsFor<#target #form>
             for #er_path::er_internal::ErFieldInput<#payload>
-        where #(#predicates,)* #target: #er_path::er_internal::ErFromFields<#payload, #form> {}
+        where #(#predicates,)* #target: #er_path::er_internal::ErFromFields<#payload #form> {}
     }
 }
 
@@ -337,8 +364,31 @@ fn strip_parens(mut ty: &syn::Type) -> &syn::Type {
     }
 }
 
+fn is_boxed_error(ty: &syn::Type) -> bool {
+    let syn::Type::Path(path) = strip_parens(ty) else {
+        return false;
+    };
+    let Some(last) = path.path.segments.last() else {
+        return false;
+    };
+
+    last.ident == "ErBoxError"
+        || last.ident == "Box"
+            && matches!(&last.arguments, syn::PathArguments::AngleBracketed(arguments)
+                if matches!(arguments.args.first(), Some(syn::GenericArgument::Type(syn::Type::TraitObject(_)))))
+}
+
 // () means "use the defaults" even when the sole defaulted field is Option<()>.
-fn exact_input(_input: &Input<'_>, field: &Field<'_>, supplied: usize) -> bool {
+fn exact_input(input: &Input<'_>, field: &Field<'_>, supplied: usize) -> bool {
+    // A finished error fits in its own boxed field too, so rustc can't pick.
+    if supplied == 1
+        && matches!(input.item.data, syn::Data::Struct(_))
+        && matches!(field.item.vis, syn::Visibility::Inherited)
+        && is_boxed_error(&field.item.ty)
+    {
+        return true;
+    }
+
     if field.options.exact || supplied != 1 || field.options.default.is_none() {
         return field.options.exact;
     }
@@ -541,12 +591,13 @@ fn from_some_defaults(
         er_path,
         &modes,
     );
+    let form = quote!(, #form);
     let field_target = field_target(input, er_path, &form, &modes);
 
     quote! {
         #field_target
         #[automatically_derived]
-        impl #impl_generics #er_path::er_internal::ErFromFields<#payload, #form> for #name #type_generics #where_clause {
+        impl #impl_generics #er_path::er_internal::ErFromFields<#payload #form> for #name #type_generics #where_clause {
             #[inline]
             #tracking
             fn er_from_fields(#pattern: #payload) -> Self {

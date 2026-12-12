@@ -14,4 +14,7 @@ macro_rules! er_try {
     ($top:expr, [$($result:expr),+ $(,)?] $(,)?) => {{
         $crate::__er_try_results!($crate, [$($result),*], $top)
     }};
+    ($top:expr, $results:expr $(,)?) => {
+        ::core::compile_error!("use `er_try!((), [read(), parse()])` for a list, or `ports.into_iter().er_collect_all(())` for a collection")
+    };
 }

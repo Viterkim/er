@@ -16,7 +16,7 @@ error: you already set `wrap`, drop the duplicate
 14 | #[er(wrap, wrap)]
    |            ^^^^
 
-error: `#[er()]` is empty, on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`
+error: `#[er()]` is empty, on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `no_new` or `wrap` (`Er` only)
   --> tests/fail/attribute_options.rs:18:1
    |
 18 | #[er()]
@@ -34,7 +34,7 @@ error: `fmt_skip`, `fmt_censor`, `exact` and `source` go on a field, not on the 
 28 | #[er(fmt_skip)]
    |      ^^^^^^^^
 
-error: on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`
+error: on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `no_new` or `wrap` (`Er` only)
   --> tests/fail/attribute_options.rs:34:6
    |
 34 | #[er(wrapp)]

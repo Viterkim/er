@@ -96,7 +96,6 @@ pub fn field_access() {
         text: "sentinel".into(),
     },));
     assert_eq!(format!("{secret:#}"), "*CENSORED*");
-    let _ = secret.secret;
 }
 
 #[test]

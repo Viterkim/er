@@ -1,0 +1,33 @@
+[package]
+license = "MIT-0"
+name = "er-extras"
+version = "0.0.0"
+edition = "2024"
+publish = false
+default-run = "compare"
+
+[features]
+count = ["dep:allocation-counter"]
+
+[dependencies]
+er = { path = "../er" }
+allocation-counter = { version = "0.8", optional = true }
+anyhow = "1.0"
+eros = "0.8"
+error-stack = "0.8"
+exn = "0.3"
+rootcause = "0.13"
+snafu = "0.9"
+thiserror = "2.0"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+redundant_closure = "allow"
+result_large_err = "allow"
+
+[profile.release]
+debug = 1
+
+[workspace]

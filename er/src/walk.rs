@@ -96,8 +96,7 @@ pub(crate) enum Seen {
 pub(crate) struct ErBranches<'a> {
     pub(crate) branches: ErLevel<'a>,
     pub(crate) pending: Vec<ErLevel<'a>>,
-    pub(crate) shared: SharedExpansions,
-    pub(crate) once: bool,
+    pub(crate) seen: Option<Seen>,
 }
 
 /// Walk a native `Error::source()` chain (capped at 256 hops or a loop).

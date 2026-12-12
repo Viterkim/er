@@ -82,20 +82,23 @@ impl<'a, 'p, W: fmt::Write + ?Sized> LineWriter<'a, 'p, W> {
     #[cold]
     #[inline(never)]
     fn write_unindented(&mut self, text: &str) -> fmt::Result {
+        let text = if self.pending_cr {
+            self.pending_cr = false;
+            text.strip_prefix('\n').unwrap_or(text)
+        } else {
+            text
+        };
+
         for (index, part) in text.split('\r').enumerate() {
-            if index != 0 {
+            // Keep the `\n` in `\r\n` with the text to save a write.
+            if index != 0 && !part.starts_with('\n') {
                 self.write_char('\r')?;
             }
             if part.is_empty() {
                 continue;
             }
 
-            let part = if self.pending_cr {
-                self.pending_cr = false;
-                part.strip_prefix('\n').unwrap_or(part)
-            } else {
-                part
-            };
+            self.pending_cr = false;
             let content = part.trim_end_matches('\n');
 
             if !content.is_empty() {
@@ -108,14 +111,11 @@ impl<'a, 'p, W: fmt::Write + ?Sized> LineWriter<'a, 'p, W> {
         Ok(())
     }
 
+    #[cold]
     #[inline(never)]
     fn write_lines(&mut self, text: &str) -> fmt::Result {
-        if text.len() >= 64 && self.prefix.is_empty() {
-            return self.write_unindented(text);
-        }
-
         let mut rest = text;
-        let check_cr = text.len() < 24 || text.as_bytes().contains(&b'\r');
+        let check_cr = text.len() < 24 || has_cr(text);
         loop {
             let next = if check_cr {
                 rest.as_bytes()
@@ -152,11 +152,20 @@ impl<W: fmt::Write + ?Sized> fmt::Write for LineWriter<'_, '_, W> {
         if text.is_empty() {
             return Ok(());
         }
-        if text.len() < 24 && text.bytes().all(|byte| byte >= b' ') {
-            return self.write_fragment(text);
+
+        if text.len() < 8 {
+            if text.bytes().any(|byte| byte < b' ') {
+                return self.write_lines(text);
+            }
+        } else if text.len() >= 64 && self.prefix.is_empty() {
+            if self.pending_cr || text.ends_with('\n') || has_cr(text) {
+                return self.write_unindented(text);
+            }
+        } else if text.bytes().min().is_some_and(|byte| byte < b' ') {
+            return self.write_lines(text);
         }
 
-        self.write_lines(text)
+        self.write_fragment(text)
     }
 
     fn write_char(&mut self, character: char) -> fmt::Result {
@@ -181,6 +190,12 @@ impl<W: fmt::Write + ?Sized> fmt::Write for LineWriter<'_, '_, W> {
 
         Ok(())
     }
+}
+
+// Weird on purpose, without an early return it checks several bytes at once.
+#[inline(never)]
+fn has_cr(text: &str) -> bool {
+    text.bytes().fold(false, |found, b| found | (b == b'\r'))
 }
 
 impl<'a> From<ErEntry<'a>> for ReportEntry<'a> {

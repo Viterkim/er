@@ -264,6 +264,8 @@ Carry data up with `.er_with(|err|)` instead of runtime searching (`.er_find()`)
 
 Do NOT use `map_err` with Er. It's easy to accidentally nuke the tree/report, and there's `.er_split()` for the final boundary (there's also `.er_report()` for just the String).
 
+If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()`.
+
 ### Picking between the report and the top (or unwrapping)
 
 To avoid Debug/Display implicitly meaning either a report or the top error, you need to specify which you want with `.er_report()` or `error.top`.
@@ -272,10 +274,13 @@ To avoid Debug/Display implicitly meaning either a report or the top error, you 
 
 When you (as a library) want to give your consumer an error, don't give them an `ErTree`(it's a felony), give them a boring normal error (with `#[derive(Er)]`).
 
-You can use `.er_split()` to hand them `(MyErr, String)`. This means that your consumer does not need 'er'.
+I recommend using namings for internal/public errors like: `Err`(internal)/`Error`(public).
+
+You can use `.er_split()` to give your user a `(MyError, String)`. This means that your consumer does not need 'er'.
 
 ```rust
 // Library where they might care: give em' the error and the report
+// Think of it as converting your 'ErResult/ErTree' into its top + the report.
 pub fn open(path: &Path) -> Result<File, (OpenError, String)> {
     open_file(path).er_split()
 }
@@ -339,7 +344,7 @@ er = { package = "er-unsync", version = "0.11" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.11.0/er/)
+[Docs.rs](https://docs.rs/er/0.11.1/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

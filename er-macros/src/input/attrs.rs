@@ -85,7 +85,22 @@ pub fn require_list(attribute: &Attribute, expected: &str) -> Result<()> {
             attribute,
             format!("`#[er()]` is empty, {expected}"),
         )),
-        Meta::List(_) => Ok(()),
+        Meta::List(list) => {
+            if matches!(
+                list.tokens.clone().into_iter().next(),
+                Some(TokenTree::Literal(_))
+            ) && let Ok(text) = list.parse_args::<LitStr>()
+            {
+                return Err(Error::new_spanned(
+                    &text,
+                    format!(
+                        "use `#[er(fmt = {:?})]` on the struct or variant",
+                        text.value()
+                    ),
+                ));
+            }
+            Ok(())
+        }
         _ => Err(Error::new_spanned(attribute, expected.to_string())),
     }
 }
@@ -103,7 +118,7 @@ fn no_new(meta: &syn::meta::ParseNestedMeta<'_>, set: &mut bool) -> Result<()> {
 }
 
 pub fn container(attributes: &[Attribute]) -> Result<ContainerOptions> {
-    const EXPECTED: &str = "on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `wrap` or `no_new`";
+    const EXPECTED: &str = "on the type you can use `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `crate = ...`, `no_new` or `wrap` (`Er` only)";
 
     let mut er_path = None;
     let mut wrap_options = None;
@@ -131,7 +146,11 @@ pub fn container(attributes: &[Attribute]) -> Result<ContainerOptions> {
                 if er_path.is_some() {
                     return Err(meta.error("you already set `crate`, drop the duplicate"));
                 }
-                er_path = Some(meta.value()?.parse()?);
+                let value = meta.value()?;
+                if value.peek(LitStr) {
+                    return Err(value.error("use the crate path without quotes, like `crate = er`"));
+                }
+                er_path = Some(value.parse()?);
                 return Ok(());
             }
 
@@ -203,7 +222,13 @@ pub fn wrap(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<WrapOptions> {
             if options.name.is_some() {
                 return Err(inner.error("you already set `name`, drop the duplicate"));
             }
-            options.name = Some(inner.value()?.parse()?);
+            let value = inner.value()?;
+            if value.peek(LitStr) {
+                return Err(
+                    value.error("use a name without quotes, like `wrap(name = HandlerError)`")
+                );
+            }
+            options.name = Some(value.parse()?);
             return Ok(());
         }
 
@@ -212,7 +237,12 @@ pub fn wrap(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<WrapOptions> {
                 return Err(inner.error("you already set `output`, drop the duplicate"));
             }
 
-            let value: Ident = inner.value()?.parse()?;
+            let value = inner.value()?;
+            if value.peek(LitStr) {
+                return Err(value
+                    .error("use `wrap(output = report)` or `wrap(output = top)` without quotes"));
+            }
+            let value: Ident = value.parse()?;
             let output = match value.to_string().as_str() {
                 "top" => WrapOutput::Top,
                 "report" => WrapOutput::Report,
@@ -232,7 +262,9 @@ pub fn wrap(meta: &syn::meta::ParseNestedMeta<'_>) -> Result<WrapOptions> {
                 return Err(inner.error("you already set `std_error`, drop the duplicate"));
             }
             if inner.input.peek(syn::token::Eq) || inner.input.peek(syn::token::Paren) {
-                return Err(inner.error("just write `wrap(std_error)`, without a value"));
+                return Err(inner.error(
+                    "leave the value off `std_error`, like `wrap(std_error, output = report)`",
+                ));
             }
             options.std_error = true;
             return Ok(());
@@ -262,6 +294,11 @@ pub fn format(meta: &syn::meta::ParseNestedMeta<'_>, options: &mut FormatOptions
     };
     if slot.is_some() {
         return Err(meta.error(format!("you already set `{name}`, drop the duplicate")));
+    }
+    if !meta.input.peek(syn::Token![=]) {
+        return Err(meta.error(format!(
+            "use `#[er({name} = \"couldn't open file\")]` or drop `{name}`"
+        )));
     }
     *slot = Some(format_value(meta.value()?)?);
     Ok(())
@@ -368,7 +405,7 @@ fn default_expression(input: ParseStream<'_>) -> Result<Expr> {
 }
 
 pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
-    const EXPECTED: &str = "on a field you can use `fmt_skip`, `fmt_censor`, `exact`, `source`, `show_in_parent`, `default` or `src_location`";
+    const EXPECTED: &str = "on a field you can use `fmt_skip`, `fmt_censor`, `exact`, `default` or `src_location`. With `Er` you can also use `source` and `show_in_parent`";
 
     let mut mode = FieldMode::Normal;
     let mut exact = None;
@@ -456,7 +493,7 @@ pub fn field(attributes: &[Attribute]) -> Result<FieldOptions> {
                     return Err(meta.error("you already set `show_in_parent`, drop the duplicate"));
                 }
                 if !meta.input.is_empty() && !meta.input.peek(syn::token::Comma) {
-                    return Err(meta.error("just write `#[er(show_in_parent)]`, without a value"));
+                    return Err(meta.error("leave the value off `show_in_parent`, like `#[er(source, show_in_parent)]`"));
                 }
                 show_in_parent = Some(meta.path.clone());
                 return Ok(());

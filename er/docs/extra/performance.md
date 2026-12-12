@@ -4,6 +4,8 @@ This is BASICALLY NOT RELEVANT! This is only if you really really really care, a
 
 These comparisons are also not equal in many ways, most of the crates here don't make a tree/allow many of the functionality er/exn/rootcause/error-stack does, it's still fun to look at.
 
+You can [run them yourself](../../../extras/README.md).
+
 ## Adding context
 
 Every call fails and the error has a u32 in it. These times include dropping the error.
@@ -11,99 +13,88 @@ Every call fails and the error has a u32 in it. These times include dropping the
 ### Just the error
 
 ```text
-SNAFU           0.6 ns     0 allocations
-thiserror       0.6 ns     0 allocations
+SNAFU           0.7 ns     0 allocations
+thiserror       0.7 ns     0 allocations
 Er              1.0 ns     0 allocations
+Eros            9.4 ns     1 allocation
 Anyhow           13 ns     1 allocation
-Eros             16 ns     1 allocation
-Exn              19 ns     2 allocations
+Exn              16 ns     2 allocations
 rootcause        24 ns     3 allocations
-error-stack      34 ns     5 allocations
+error-stack      25 ns     5 allocations
 ```
 
 ### One error around it
 
 ```text
-SNAFU           0.7 ns     0 allocations
-thiserror       0.8 ns     0 allocations
-Er              9.2 ns     2 allocations
-Eros             20 ns     3 allocations
-Anyhow           23 ns     2 allocations
+SNAFU           1.2 ns     0 allocations
+thiserror       1.2 ns     0 allocations
+Er              9.8 ns     2 allocations
+Eros             28 ns     3 allocations
 Exn              33 ns     5 allocations
+Anyhow           38 ns     3 allocations
 error-stack      42 ns     9 allocations
-rootcause        52 ns     7 allocations
+rootcause        65 ns     8 allocations
 ```
 
 ## Eight layers
 
 Eight functions add their own context above the original error and half the calls fail, time per item including the oks, allocations per failure.
 
-### Empty structs
+### No data
 
 ```text
-thiserror       0.6 ns     0 allocations
-SNAFU           0.6 ns     0 allocations
-Eros             37 ns     3 allocations
-Er               42 ns     8 allocations
-Anyhow           60 ns     9 allocations
-Exn              77 ns    17 allocations
-error-stack      78 ns    28 allocations
-rootcause       166 ns    35 allocations
+SNAFU           2.1 ns     0 allocations
+thiserror       2.1 ns     0 allocations
+Er               39 ns     8 allocations
+Eros             43 ns     3 allocations
+Anyhow           57 ns     9 allocations
+Exn              75 ns    17 allocations
+error-stack      80 ns    28 allocations
+rootcause       169 ns    35 allocations
 ```
 
 Er allocates one list of sub errors per layer. The empty errors themselves take up no space in their boxes.
 
-### A u32 field
+### A u32
+
+Anyhow, Eros and rootcause do `format!("port {port} is busy")` at each layer here, the others just keep the u32.
 
 ```text
-SNAFU           1.3 ns     0 allocations
-thiserror       1.4 ns     0 allocations
-Er               46 ns    16 allocations
-Eros             47 ns    11 allocations
-Anyhow           60 ns     9 allocations
+SNAFU            15 ns     0 allocations
+thiserror        16 ns     0 allocations
+Er               45 ns    16 allocations
 Exn              92 ns    26 allocations
-error-stack     104 ns    37 allocations
-rootcause       168 ns    35 allocations
+Eros             98 ns    11 allocations
+error-stack     107 ns    37 allocations
+Anyhow          108 ns    17 allocations
+rootcause       282 ns    43 allocations
 ```
 
-### Static text
+### A path
 
 ```text
-thiserror       2.5 ns     0 allocations
-SNAFU           2.5 ns     0 allocations
-Eros             33 ns     3 allocations
-Er               47 ns    16 allocations
-Anyhow           62 ns     9 allocations
-Exn              93 ns    26 allocations
-error-stack     100 ns    37 allocations
-rootcause       169 ns    35 allocations
+thiserror        57 ns     9 allocations
+SNAFU            62 ns     9 allocations
+Er               73 ns    25 allocations
+Exn             119 ns    35 allocations
+Eros            165 ns    20 allocations
+error-stack     181 ns    46 allocations
+Anyhow          186 ns    26 allocations
+rootcause       328 ns    52 allocations
 ```
 
-### Formatted Strings
+## Hundred errors
+
+One error with a hundred `Port(pub u32)` underneath. `er_new!` gets an iterator of known failures, `er_all!` gets Results to check. With thiserror and SNAFU we know they're all the same type so we can just use a `Vec<Port>`.
 
 ```text
-Eros             84 ns    12 allocations
-SNAFU            91 ns     9 allocations
-thiserror        96 ns     9 allocations
-Er              113 ns    25 allocations
-Anyhow          116 ns    18 allocations
-Exn             146 ns    35 allocations
-error-stack     169 ns    46 allocations
-rootcause       230 ns    44 allocations
-```
-
-## Hundred empty errors
-
-One `TopErr(pub u32)` with a hundred unit errors underneath. `er_new!` gets an iterator of known failures, `er_all!` gets Results to check. A `Vec<Unit>` is cheap here because a unit struct takes up zero bytes.
-
-```text
-SNAFU Vec        0.6 ns     0 allocations
-thiserror Vec    0.6 ns     0 allocations
-Er, er_new!      331 ns     1 allocation
-Er, er_all!      460 ns     7 allocations
-Exn             1037 ns   108 allocations
-rootcause       3977 ns   304 allocations
-error-stack     4167 ns   411 allocations
+thiserror Vec   7.7 ns     1 allocation
+SNAFU Vec       7.7 ns     1 allocation
+Er, er_new!    1315 ns   101 allocations
+Er, er_all!    1450 ns   107 allocations
+Exn            2214 ns   208 allocations
+rootcause      4111 ns   310 allocations
+error-stack    5238 ns   511 allocations
 ```
 
 ## Compile time
@@ -113,23 +104,23 @@ Because you want to make many many error types with Er you think "wow compile ti
 ```text
 Cold build (deps + 10 errors):
 thiserror    1223 ms
-SNAFU        1751 ms
-Er           1922 ms
+SNAFU        1711 ms
+Er           1864 ms
 
 10 errors (check / build):
-thiserror      41 ms /   48 ms
-Er             43 ms /   50 ms
-SNAFU          54 ms /   64 ms
+thiserror      35 ms /   43 ms
+Er             36 ms /   42 ms
+SNAFU          48 ms /   59 ms
 
 100 errors (check / build):
-thiserror      89 ms /  113 ms
-Er             99 ms /  125 ms
-SNAFU         198 ms /  233 ms
+thiserror      82 ms /  104 ms
+Er             85 ms /  111 ms
+SNAFU         182 ms /  232 ms
 
 500 errors (check / build):
-thiserror     289 ms /  381 ms
-Er            349 ms /  432 ms
-SNAFU         967 ms / 1214 ms
+thiserror     277 ms /  365 ms
+Er            300 ms /  412 ms
+SNAFU         930 ms / 1152 ms
 ```
 
 Er pays once on the cold build (deps included), after that adding more errors scales right alongside thiserror and way faster than SNAFU.
@@ -152,4 +143,4 @@ Error-stack only has a few small casts and pinned Future helpers.
 
 ## Versions
 
-Er 0.11.0, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.3.1, Eros 0.8.0, rootcause 0.13.0, error-stack 0.8.0.
+Er 0.11.1, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.3.1, Eros 0.8.1, rootcause 0.13.0, error-stack 0.8.0.

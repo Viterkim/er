@@ -16,4 +16,7 @@ macro_rules! er_all {
             $crate::er_internal::aggregate::ErAggregateItems::er_items($results),
         )), $top)
     }};
+    ($results:expr $(,)?) => {
+        ::core::compile_error!("use `er_all!((), [parse()])`, put the top error's fields first")
+    };
 }
