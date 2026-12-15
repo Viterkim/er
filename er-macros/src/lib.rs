@@ -1,10 +1,11 @@
 #![warn(elided_lifetimes_in_paths)]
 #![doc = include_str!("../README.md")]
 
+mod er_add;
 mod er_all;
 mod er_assert_err;
 mod er_bail;
-mod er_try;
+mod er_until_ok;
 mod fields;
 mod format;
 mod generate;
@@ -21,15 +22,24 @@ use syn::{DeriveInput, parse_macro_input};
 #[proc_macro]
 #[doc(hidden)]
 pub fn __er_all_results(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as er_all::Input);
-    er_all::expand(input).into()
+    let input = parse_macro_input!(input as er_add::Input);
+    er_all::expand(input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 #[proc_macro]
 #[doc(hidden)]
-pub fn __er_try_results(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as er_try::Input);
-    er_try::expand(input).into()
+pub fn __er_add_results(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as er_add::Input);
+    er_add::expand(input).into()
+}
+
+#[proc_macro]
+#[doc(hidden)]
+pub fn __er_until_ok_results(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as er_add::Input);
+    er_until_ok::expand(input).into()
 }
 
 #[proc_macro]
@@ -51,7 +61,7 @@ pub fn __er_bail_branches(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Er, attributes(er))]
 /// Implements Error, Display and Debug and generates constructors.
 /// With a struct, pass its fields to `.er(path)` and let the return type pick the error.
-/// Use `.er(|_| (path, user.name()))` to run a lookup only when the call fails.
+/// Use `.er(|()| (path, user.name()))` to run a lookup only when the call fails.
 ///
 /// Options include `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `fmt_skip`, `fmt_censor`, `exact`,
 /// `default`, `src_location`, `no_new`, `wrap` and `crate`. Use `source` to expose a cause.

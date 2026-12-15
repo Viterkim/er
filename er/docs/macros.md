@@ -25,11 +25,13 @@ ModeErr::missing();
 ModeErr::unknown("turbo");
 ```
 
-The arguments follow field order. Here `"settings"` becomes a `String`, and `85` gets its type from `account`. You can add `#[er(exact)]` on a field if you want its exact type, no `Into`.
+The arguments follow field order. Here `"settings"` becomes a `String`, and `85` becomes whatever type `account` is. You can add `#[er(exact)]` on a field if you want its exact type, no `Into`.
+
+You can change `query` to an `Option<String>` and `FindErr::new("settings", 85)` still works. You can pass what you'd pass for a `String`, or the whole Option.
 
 With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, `new` still needs all of them. Putting `#[er(default)]` on an enum variant lets `.er(..)` and `er_bail!(..)` build that variant the same way.
 
-`#[er(src_location)]` fills a `Location` for you, even with the `src_locations` feature off. `.er(..)`, `new` and `er_bail!` all fill it with the line you called them from.
+`#[er(src_location)]` fills a `Location` for you, even with the `src_locations` feature off. `.er(..)`, `new` and `er_bail!` all fill it with the line you called them from. (`.er(MyErr::new)` gives you a line from inside of Rust itself though, so you want to pass the fields there.)
 
 Use `#[er(no_new)]` on a type (or a single enum variant) to turn off generated constructors and write your own.
 
@@ -153,7 +155,7 @@ pub struct ReadErr {
 }
 ```
 
-Display prints the short message, Debug still prints `ReadErr { path: ..., attempts: ... }`. On enums you can put string formats on each variant that needs one.
+Display prints the short message (reports use that one), Debug still prints `ReadErr { path: ..., attempts: ... }`. On enums you can put string formats on each variant that needs one.
 
 You can use `fmt_display_alt` for `{err:#}` while normal Display and Debug keep their output:
 

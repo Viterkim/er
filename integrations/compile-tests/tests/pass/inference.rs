@@ -24,15 +24,22 @@ pub struct ClientCheckErr {
 pub struct ChecksErr;
 pub fn checks(server: &str, dir: &Path) -> ErResult<(), ChecksErr> {
     let e = |msg| move |_| (server, msg);
-    let resolved = dir.canonicalize().er(|_| (server, "Resolve", Some(dir.to_path_buf())));
-    let listed = dir.read_dir().er(e("List"));
+    let resolved = dir.canonicalize().er::<CheckErr>(|_| (server, "Resolve", Some(dir.to_path_buf())));
+    let listed = dir.read_dir().er::<CheckErr>(e("List"));
 
-    er_all!((), [resolved, listed])
+    er_all!((), [resolved, listed])?;
+    Ok(())
 }
 
 pub fn metadata(server: &str, path: &Path) -> ErResult<(), CheckErr> {
     path.metadata().er((server, "Read metadata", path))?;
     path.metadata().er((server, "Read metadata"))?;
+
+    Ok(())
+}
+
+pub fn client_metadata(server: &str, path: &Path) -> ErResult<(), ClientCheckErr> {
+    path.metadata().er((server, "Read metadata", path))?;
 
     Ok(())
 }
@@ -77,7 +84,7 @@ fn save() -> Result<(), Raw> {
 }
 
 pub fn save_all(id: u64) {
-    if let Err(error) = save().er_val(|raw| (id, "Save", raw)) {
+    if let Err(error) = save().er_val::<SaveErr>(|raw| (id, "Save", raw)) {
         let _report = error.er_report();
     }
 }
@@ -102,7 +109,7 @@ pub fn encode(fps: u32) -> ErResult<(), EncodeErr> {
     let vaapi = Err::<(), _>(fmt::Error);
     let tree = er_new!((fps, "Probe"), [#[cfg(any())] nvenc(), fmt::Error]);
     let tree = er_add!(tree, [#[cfg(any())] nvenc(), fmt::Error]);
-    er_all!((fps, "Open"), [#[cfg(any())] nvenc(), #[cfg(all())] nvenc()])?;
+    er_until_ok!((fps, "Open"), [#[cfg(any())] nvenc(), #[cfg(all())] nvenc()])?;
 
     if vaapi.is_err() {
         er_bail!((fps, "No encoder"), [#[cfg(any())] nvenc(), vaapi]);

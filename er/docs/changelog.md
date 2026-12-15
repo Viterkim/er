@@ -1,3 +1,27 @@
+# 0.12.0
+
+`er_all!` gives you values so `er_try!` is gone. With a list you get a tuple and with a `Vec` or an iter you get a `Vec`. This also means you gotta do `Ok(())` now if you used it as unit return type.
+
+Added `er_until_ok!((), [read_file(path), read_file(backup)])` which runs until the first one oks which can be cool for recovery logic (nested if let Err do this blabla). 
+
+Renamed `.er_collect()` to `.er_collect_until_err()`, it stops at the first error.
+
+`None` is now consistently regarded as an error and you can't put an `Option` directly in `er_all!`, `er_bail!`, `er_new!`, `er_add!` or `.er_add()` anymore (they used to skip `None`). If you had `result.err()` you should pass the `result` (don't put `.er(..)` on the `.err()` or your error is POOF). Also any `Option` you can just do `.er::<UserErr>(id)`, or `.er_flat().er::<ReadErr>(())` for stuff like `Option<Result<..>>`.
+
+Gave up `, _` in `.er_val::<SaveErr, _>(..)` so now it's `.er_val::<SaveErr>(..)` like `.er::<SaveErr>(..)` (same goes for `.er_with()`, `.er_with_mut()` and `.er_with_tree()`).
+
+Fixed `Option<T>` fields, so now you can give an `Option<PathBuf>` a `&Path` like you would a `PathBuf`. If you pass on an `impl Into<Option<PathBuf>>` you need a little `.into()` now, you don't need it anywhere else.
+
+`.er()` can now be used on `Box<dyn Error>` and if it isn't `Send` + `Sync` er can only keep the text.
+
+In `.er_fix()` you can return anything you can with `.er()` like a `(MyError, String)` or `Box<dyn Error>`.
+
+`Box<ErTree<MyErr>>` can always be used everywhere you'd use a tree now, so if clippy whines you can use that.
+
+Fix derives not respecting `#[allow(..)]` on your type.
+
+Performance fixes.
+
 # 0.11.1
 
 Added the alias `ErSplit<T, E>` for `Result<T, (E, String)>`. It's just an alias, and won't leak to users if you are a lib.
@@ -207,7 +231,7 @@ IntoErNode is now IntoErPart, so moving a subtree keeps its traces too.
 
 For iter added `.er_collect()` for collecting and stopping on the first error, or `.er_collect_all()` which keeps going and adds all as sub errors.
 
-`er_all!` now supports errors, results and trees (also mixed), and its now behind the 'macros' feature.
+`er_all!` now supports errors, results and trees (also mixed).
 
 Fix line numbers on non Er errors in er_all!().
 

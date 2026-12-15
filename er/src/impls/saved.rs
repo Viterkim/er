@@ -422,7 +422,7 @@ impl<E: Error + Into<ErBoxError> + 'static, R: ErReportText> IntoErBranch<ErWith
     #[track_caller]
     fn into_er_branch(self) -> ErBranch {
         branch_with_report(
-            self.0.into(),
+            self.0.into_er_branch(),
             type_name::<E>(),
             self.1.into_er_report_string(),
         )
@@ -445,7 +445,7 @@ macro_rules! boxed_report {
             #[track_caller]
             fn into_er_branch(self) -> ErBranch {
                 branch_with_report(
-                    self.0,
+                    self.0.into_er_branch(),
                     type_name::<$error>(),
                     self.1.into_er_report_string(),
                 )
@@ -458,17 +458,16 @@ macro_rules! boxed_report {
         }
     };
 }
-boxed_report!(ErBoxError);
-#[cfg(er_unsync)]
+boxed_report!(Box<dyn Error>);
 boxed_report!(Box<dyn Error + Send + Sync>);
-#[cfg(er_unsync)]
 boxed_report!(Box<dyn Error + Send>);
-#[cfg(er_unsync)]
 boxed_report!(Box<dyn Error + Sync>);
 
-#[track_caller]
-fn branch_with_report(error: ErBoxError, title: &'static str, report: Option<String>) -> ErBranch {
-    let mut branch = error.into_er_branch();
+fn branch_with_report(
+    mut branch: ErBranch,
+    title: &'static str,
+    report: Option<String>,
+) -> ErBranch {
     push_save(
         &mut branch.sub,
         report.map(|text| saved_report(title, text)),

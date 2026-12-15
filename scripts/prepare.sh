@@ -70,6 +70,7 @@ for doc in "$release_dir/README.md" "$release_dir/er-macros/README.md" "$release
     rm -- "$doc_copy"
 done
 
+export CARGO_TARGET_DIR="$PWD/target/packaged"
 cd -- "$release_dir"
 cargo publish --workspace --dry-run
 

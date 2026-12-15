@@ -115,14 +115,14 @@ pub fn helpers() -> ErTest {
     assert!(error.er_contains::<ParseIntError>());
 
     let error = read_port("bad")
-        .er_with::<io::Error, _>(|err| io::Error::other(err.to_string()))
+        .er_with::<io::Error>(|err| io::Error::other(err.to_string()))
         .unwrap_err();
     assert_eq!(error.top.to_string(), "TestError");
 
-    let _ = read_port("bad").er_with::<ErTestError, _>(|_| {});
+    let _ = read_port("bad").er_with::<ErTestError>(|_| {});
 
     let error = read_port("bad")
-        .er_with_tree::<io::Error, _>(|tree| {
+        .er_with_tree::<io::Error>(|tree| {
             io::Error::other(tree.er_find::<ParseIntError>().unwrap().to_string())
         })
         .unwrap_err();
@@ -151,7 +151,7 @@ pub fn macros() -> ErTest {
         input.parse().er_test()
     }
 
-    let (port, enabled) = er_try!(
+    let (port, enabled) = er_all!(
         ChecksErr::new,
         [read_port("85"), "true".parse::<bool>().er_test()],
     )?;
@@ -159,7 +159,9 @@ pub fn macros() -> ErTest {
 
     let error = (|| -> ErTest {
         let results = vec![read_port("bad"), read_port("65536")];
-        er_all!(ChecksErr::new, results)?;
+        results
+            .into_iter()
+            .er_collect_all::<Vec<_>, _>(ChecksErr::new)?;
         Ok(())
     })()
     .unwrap_err();
@@ -173,7 +175,7 @@ pub fn macros() -> ErTest {
     let error = er_add!(error, [read_port("nope"), read_port("85")]);
     assert_eq!(error.er_sub().filter_map(ErSub::as_branch).count(), 3);
 
-    let error = er_try!(ChecksErr::new, [read_port("bad"), read_port("85")]).unwrap_err();
+    let error = er_all!(ChecksErr::new, [read_port("bad"), read_port("85")]).unwrap_err();
     let failure = read_port("65536").unwrap_err();
     let error = er_add!(error, [failure, read_port("85")]);
     assert_eq!(error.er_find_all::<ParseIntError>().count(), 2);

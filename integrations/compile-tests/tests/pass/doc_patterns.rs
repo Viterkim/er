@@ -23,8 +23,7 @@ pub struct PortErr {
     pub input: String,
 }
 pub fn port(input: &str) -> ErResult<u16, PortErr> {
-    let port = input.parse::<u16>().er(input)?;
-    Ok(port)
+    input.parse().er(input)
 }
 
 #[derive(Er)]
@@ -57,35 +56,31 @@ pub fn check_config_collect(path: &Path, port: &str, enabled: &str) -> ErResult<
             port.parse::<u16>(),
             enabled.parse::<bool>(),
         ]
-    )
-}
+    )?;
 
-fn something_else() -> io::Result<()> {
     Ok(())
-}
-
-#[derive(Er)]
-pub struct MyFuncErr;
-pub fn my_func() -> ErResult<(), MyFuncErr> {
-    something_else().er(())
-}
-
-#[derive(Er)]
-pub struct MyOtherErr {
-    pub path: PathBuf,
-    pub msg: &'static str,
-}
-pub fn other_func(path: &str) -> ErResult<(), MyOtherErr> {
-    if path.is_empty() {
-        er_bail!((path, "no file given"));
-    }
-    my_func().er((path, "some cool msg"))
 }
 
 #[derive(Er)]
 pub struct ReadPortErr;
 pub fn read_port(input: &str) -> ErResult<u16, ReadPortErr> {
     input.parse().er(())
+}
+
+#[derive(Er)]
+pub struct LoadPortErr {
+    pub path: PathBuf,
+    pub msg: &'static str,
+}
+pub fn load_port(path: &Path) -> ErResult<u16, LoadPortErr> {
+    let text = fs::read_to_string(path).er((path, "can't read port file"))?;
+    let input = text.trim();
+
+    if input.is_empty() {
+        er_bail!((path, "no port given"));
+    }
+
+    port(input).er((path, "invalid port"))
 }
 
 // examples.md: Enum
@@ -190,7 +185,7 @@ impl User {
 }
 pub fn sync_user(path: &Path, host: &str, port: u16, user: User) -> ErResult<(), SyncErr> {
     let user = &user;
-    let e = |msg| move |_| (path, user.name(), port, msg);
+    let e = |msg| move |()| (path, user.name(), port, msg);
 
     read_file(path).er(e("read file"))?;
     connect_to(host, port).er(e("connect"))?;
@@ -199,17 +194,25 @@ pub fn sync_user(path: &Path, host: &str, port: u16, user: User) -> ErResult<(),
 }
 
 #[derive(Er)]
-pub enum SyncFailedErr {
+pub enum UploadErr {
     Failed {
         path: PathBuf,
         host: String,
         msg: &'static str,
     },
+    Empty {
+        path: PathBuf,
+    },
 }
-pub fn sync_failed(path: &Path, host: &str) -> ErResult<(), SyncFailedErr> {
-    let e = |msg| move || SyncFailedErr::failed(path, host, msg);
+pub fn upload_file(path: &Path, host: &str) -> ErResult<(), UploadErr> {
+    let e = |msg| move || UploadErr::failed(path, host, msg);
 
-    read_file(path).er(e("read file"))?;
+    let data = read_file(path).er(e("read file"))?;
+    if data.is_empty() {
+        er_bail!(UploadErr::empty(path));
+    }
+
+    upload(&data).er(e("upload"))?;
     Ok(())
 }
 
@@ -219,12 +222,14 @@ pub fn print() -> ErMain {
     if let Err(error) = read_port("fakenumber") {
         eprintln!("{}", error.er_report());
     }
+
     let port = read_port("85").er_unwrap();
     let result: Result<u16, String> = read_port("85").er_report();
 
     if let Err(error) = read_file(Path::new("missing85")) {
+        eprintln!("{}", error.er_report());
         eprintln!("{}", error.top);
-        println!("Missing: {}", error.top.path.display());
+        println!("File: {}", error.top.path.display());
     }
 
     read_port("85").er(())?;
@@ -236,10 +241,22 @@ pub fn print() -> ErMain {
 #[derive(Er)]
 pub struct ReadConfigErr {
     pub path: PathBuf,
-    pub action: String,
+    pub msg: String,
 }
 pub fn read_config(path: &Path) -> ErResult<String, ReadConfigErr> {
     fs::read_to_string(path).er((path, "load config"))
+}
+
+#[derive(Er)]
+pub struct ReadInputErr {
+    pub path: Option<PathBuf>,
+    pub msg: String,
+}
+pub fn read_input(path: Option<&Path>) -> ErResult<String, ReadInputErr> {
+    match path {
+        Some(path) => fs::read_to_string(path).er((path, "load config")),
+        None => io::read_to_string(io::stdin()).er(|()| (None, "read stdin")),
+    }
 }
 
 #[derive(Er)]
@@ -260,19 +277,19 @@ pub fn read_defaults(path: &Path, len: u64) -> ErResult<(), ReadErr> {
 // examples.md: Shared / References, Sharing / reusing errors
 
 #[derive(Er)]
-pub struct OneErr {
+pub struct ReadSharedErr {
     pub path: ErShared<PathBuf>,
 }
-pub fn read_shared(path: PathBuf) -> ErResult<String, OneErr> {
-    fs::read_to_string(&path).er(|_| path)
+pub fn read_shared(path: PathBuf) -> ErResult<String, ReadSharedErr> {
+    fs::read_to_string(&path).er(|()| path)
 }
 
 #[derive(Er)]
-pub struct TwoErr {
+pub struct ReadMachineErr {
     pub path: ErShared<PathBuf>,
     pub machine: String,
 }
-pub fn read_machine(path: PathBuf, machine: &str) -> ErResult<String, TwoErr> {
+pub fn read_machine(path: PathBuf, machine: &str) -> ErResult<String, ReadMachineErr> {
     read_shared(path).er_with(|err| (err.path.clone(), machine))
 }
 
@@ -280,7 +297,11 @@ pub fn read_machine(path: PathBuf, machine: &str) -> ErResult<String, TwoErr> {
 pub struct Handle;
 
 #[derive(Er)]
-pub struct LoadErr;
+pub enum LoadErr {
+    Config,
+    Missing,
+    Open { path: PathBuf },
+}
 fn load(path: &Path) -> ErResult<Handle, LoadErr> {
     Ok(Handle)
 }
@@ -346,10 +367,10 @@ pub fn connection_error() {
     println!("{}", error.top);
 }
 
-// examples.md: Collect values, er_all!, er_try!
+// examples.md: Collect values, er_all!
 
 pub fn read_ports(inputs: &[&str]) -> ErResult<Vec<u16>, ReadPortErr> {
-    inputs.iter().map(|input| input.parse()).er_collect(())
+    er_all!((), inputs.iter().map(|input| input.parse::<u16>()))
 }
 
 #[derive(Er)]
@@ -357,14 +378,8 @@ pub struct ChecksErr {
     pub port: String,
     pub enabled: String,
 }
-pub fn check_inputs(port: &str, enabled: &str) -> ErResult<(), ChecksErr> {
-    er_all!(
-        (port, enabled),
-        [port.parse::<u16>(), enabled.parse::<bool>()]
-    )
-}
 pub fn read_inputs(port: &str, enabled: &str) -> ErResult<(u16, bool), ChecksErr> {
-    let (port, enabled) = er_try!(
+    let (port, enabled) = er_all!(
         (port, enabled),
         [port.parse::<u16>(), enabled.parse::<bool>()],
     )?;
@@ -381,16 +396,20 @@ pub struct PathConfigErr {
     pub port: String,
     pub enabled: String,
 }
-pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(), PathConfigErr> {
+pub fn check_config(
+    path: &Path,
+    port: &str,
+    enabled: &str,
+) -> ErResult<(u16, bool, IpAddr), PathConfigErr> {
     let top_err = (path, port, enabled);
     let host = read_file(path).er(top_err)?;
 
     er_all!(
         top_err,
         [
-            port.parse::<u16>().er(|| SubErr::new(port)),
-            enabled.parse::<bool>().er(|| SubErr::new(enabled)),
-            host.trim().parse::<IpAddr>().er(|| SubErr::new(&host)),
+            port.parse::<u16>().er::<SubErr>(port),
+            enabled.parse::<bool>().er::<SubErr>(enabled),
+            host.trim().parse::<IpAddr>().er::<SubErr>(&host),
         ]
     )
 }
@@ -404,21 +423,22 @@ fn vaapi_open(fps: u32) -> io::Result<Option<Encoder>> {
 }
 
 #[derive(Er)]
+pub struct GpuErr(pub &'static str);
+
+#[derive(Er)]
 pub struct OpenEncoderErr {
     pub fps: u32,
 }
 pub fn open_encoder(fps: u32) -> ErResult<Encoder, OpenEncoderErr> {
-    let nvenc = nvenc_open(fps);
-    if let Ok(Some(encoder)) = nvenc {
-        return Ok(encoder);
-    }
+    let (encoder, _) = er_until_ok!(
+        fps,
+        [
+            nvenc_open(fps).er_flat().er::<GpuErr>("nvenc"),
+            vaapi_open(fps).er_flat().er::<GpuErr>("vaapi"),
+        ]
+    )?;
 
-    let vaapi = vaapi_open(fps);
-    if let Ok(Some(encoder)) = vaapi {
-        return Ok(encoder);
-    }
-
-    er_bail!(fps, [nvenc, vaapi])
+    Ok(encoder)
 }
 
 pub struct Server;
@@ -431,9 +451,14 @@ impl Server {
 #[derive(Er)]
 pub struct ServersErr;
 pub fn connect(servers: &[Server]) -> ErResult<Connection, ServersErr> {
+    let (connection, _) = er_until_ok!((), servers.iter().map(Server::connect))?;
+    Ok(connection)
+}
+
+pub async fn connect_async(servers: &[Server]) -> ErResult<Connection, ServersErr> {
     let mut failures = Vec::new();
     for server in servers {
-        match server.connect() {
+        match async { server.connect() }.await {
             Ok(connection) => return Ok(connection),
             Err(error) => failures.push(error),
         }
@@ -442,26 +467,80 @@ pub fn connect(servers: &[Server]) -> ErResult<Connection, ServersErr> {
     er_bail!((), failures)
 }
 
+#[derive(Er)]
+pub struct DeployErr {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub host: String,
+    pub user: String,
+}
+pub fn deploy(
+    source: &Path,
+    target: &Path,
+    host: &str,
+    user: &str,
+) -> Result<(), Box<ErTree<DeployErr>>> {
+    let e = (source, target, host, user);
+
+    let data = fs::read(source).er(e)?;
+    fs::write(target, data).er(e)?;
+
+    Ok(())
+}
+pub fn finished_error() -> Result<(), Box<ErTree<DeployErr>>> {
+    er_bail!(DeployErr::new("app", "/srv/app", "server", "me"));
+}
+
 // examples.md: Add errors, Find original error
 
-pub fn read_with_fallback(path: &Path, fallback: &Path) -> ErResult<String, FileErr> {
-    let first_error = match read_file(path) {
-        Ok(text) => return Ok(text),
-        Err(error) => error,
-    };
+#[derive(Er)]
+pub struct CloseErr;
 
-    match read_file(fallback) {
-        Ok(text) => Ok(text),
-        Err(second_error) => Err(first_error.er_add(second_error)),
+pub struct Session;
+impl Session {
+    pub fn list_files(&self) -> io::Result<Vec<PathBuf>> {
+        Ok(Vec::new())
+    }
+
+    pub fn close(self) -> Result<(), CloseErr> {
+        Ok(())
     }
 }
 
-pub fn add_more(error: ErTree<FileErr>, cleanup_result: io::Result<()>) -> ErResult<(), FileErr> {
-    let first_error = io::Error::other("first");
-    let second_error = io::Error::other("second");
-    let error = er_add!(error, [first_error, io::Error::other("third")]);
+#[derive(Er)]
+pub struct FilesErr;
+pub fn files(session: Session) -> ErResult<Vec<PathBuf>, FilesErr> {
+    let (files, ()) = er_all!((), [session.list_files(), session.close()])?;
 
-    er_bail!(error, [cleanup_result, Err::<(), _>(second_error)]);
+    Ok(files)
+}
+
+#[derive(Er)]
+pub struct ReadTextErr {
+    pub path: PathBuf,
+    pub msg: &'static str,
+}
+
+#[derive(Er)]
+pub struct LoadTextErr;
+pub fn load_text(path: &Path, backup: &Path) -> ErResult<String, LoadTextErr> {
+    let (text, failed) = er_until_ok!(
+        (),
+        [
+            fs::read_to_string(path).er::<ReadTextErr>((path, "main config")),
+            fs::read_to_string(backup).er::<ReadTextErr>((backup, "backup")),
+        ]
+    )?;
+
+    if let Some(failed) = failed {
+        eprintln!("Using the backup\n{}", failed.er_report());
+    }
+
+    Ok(text)
+}
+
+pub fn add_more(error: ErTree<FileErr>, path: &Path, session: Session) -> ErTree<FileErr> {
+    er_add!(error, [fs::remove_file(path), session.close()])
 }
 
 #[derive(Er)]
@@ -478,12 +557,12 @@ pub fn import(path: &Path) -> ErResult<(), ImportErr> {
 }
 
 pub fn find() {
-    if let Err(error) = read_file(Path::new("missing85")) {
+    if let Err(error) = load_text(Path::new("config.toml"), Path::new("backup.toml")) {
         if let Some(source) = error.er_find::<io::Error>() {
             println!("{:?}", source.kind());
         }
 
-        for failed in error.er_find_all::<FileErr>() {
+        for failed in error.er_find_all::<ReadTextErr>() {
             println!("{}", failed.path.display());
         }
     }
@@ -812,23 +891,18 @@ pub fn send(peer: u32, frame: &[u8]) -> ErResult<(), SendErr> {
     Ok(())
 }
 
-#[derive(Er)]
-pub enum StartupErr {
-    Config,
-    Missing,
-    Open { path: PathBuf },
-}
 fn load_file(path: &Path) -> io::Result<File> {
     File::open(path)
 }
-pub fn startup(path: &Path, input: Option<u8>) -> ErResult<File, StartupErr> {
-    let config = read_config(path).er(StartupErr::config)?;
-    let mode = input.er(StartupErr::missing)?;
+pub fn startup(path: &Path, input: Option<u8>) -> ErResult<File, LoadErr> {
+    let config = read_config(path).er(LoadErr::config)?;
+    let mode = input.er(LoadErr::missing)?;
 
     let file = match load_file(path) {
         Ok(file) => file,
-        Err(error) => er_bail!(StartupErr::open(&path), error),
+        Err(error) => er_bail!(LoadErr::open(&path), error),
     };
+
     Ok(file)
 }
 
@@ -888,6 +962,7 @@ pub fn status(error: ErTree<MicErr>) -> String {
     if let MicErr::Busy = error.top {
         return String::from("retry later");
     }
+
     error.er_report()
 }
 

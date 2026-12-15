@@ -6,10 +6,14 @@ use std::{
 };
 use syn::Ident;
 
-pub fn binding_suffix(tokens: &TokenStream) -> u64 {
+// A macro inside of your list can use names we never get to see, so ours get a hash on the end.
+pub fn macro_bindings(tokens: TokenStream) -> impl Fn(&str) -> Ident {
     let mut hash = DefaultHasher::new();
     tokens.to_string().hash(&mut hash);
-    hash.finish()
+    let suffix = hash.finish();
+    let reserved = identifiers(tokens);
+
+    move |name| binding(&reserved, &format!("__er_{name}_{suffix:x}"))
 }
 
 pub fn plain(ident: &Ident) -> String {

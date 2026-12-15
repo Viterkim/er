@@ -1,12 +1,12 @@
-use crate::names::{binding, identifiers, shield_bindings};
+use crate::names::{macro_bindings, shield_bindings};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 use syn::{LitStr, Path, Token, parse::ParseStream, parse::Parser};
 
 pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
-    let reserved = identifiers(tokens.clone());
-    let target = binding(&reserved, "__er_bail_target");
-    let tree = binding(&reserved, "__er_bail_tree");
+    let bind = macro_bindings(tokens.clone());
+    let target = bind("bail_target");
+    let tree = bind("bail_tree");
     let shield = shield_bindings([&target, &tree]);
 
     let parse = |input: ParseStream<'_>| {
@@ -29,12 +29,14 @@ pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
             #shield
             use #path::er_internal::ErNewPass as _;
 
-            let #tree = #path::er_internal::ErNew(#root)
-                .__er_tree()
-                .__er_factory()
-                .__er_tree()
-                .__er_bail_root();
-            let (#target, #tree) = #path::er_internal::ErBailBranches::prepare(0, #tree);
+            let (#target, #tree) = #path::er_internal::ErBailBranches::prepare(
+                0,
+                #path::er_internal::ErNew(#root)
+                    .__er_tree()
+                    .__er_factory()
+                    .__er_tree()
+                    .__er_bail_root(),
+            );
 
             return ::core::result::Result::Err(
                 #path::er_internal::ErBailTree::finish(#path::__er_add_tree!(#tree, #branches), #target),

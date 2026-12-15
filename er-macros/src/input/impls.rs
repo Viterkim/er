@@ -97,7 +97,6 @@ impl<'a> Case<'a> {
             constructors.check_field(item, &options)?;
             options.exact |= exact_type(&item.ty, type_names);
             options.takes_inner = !options.exact
-                && options.default.is_some()
                 && option_inner(&item.ty).is_some_and(|inner| !exact_type(inner, type_names));
 
             if options.source.is_some() && options.mode == FieldMode::Censor {

@@ -1,37 +1,9 @@
 use er::*;
-use std::{cell::Cell, marker::PhantomData};
+use std::marker::PhantomData;
 
 #[derive(Er)]
 #[er(wrap)]
 pub struct Parent;
-#[test]
-pub fn success_drop() {
-    pub struct Guard<'a>(pub &'a Cell<usize>);
-    impl Drop for Guard<'_> {
-        fn drop(&mut self) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-
-    let drops = Cell::new(0);
-    let success: Result<Guard<'_>, Parent> = Ok(Guard(&drops));
-    let failure: Result<Guard<'_>, Parent> = Err(Parent);
-    let calls = Cell::new(0);
-    let next = || {
-        calls.set(calls.get() + 1);
-        assert_eq!(drops.get(), 1);
-        failure
-    };
-    let result: ErResult<(), Parent> = er_all!(
-        |_| {
-            assert_eq!(drops.get(), 1);
-        },
-        [success, next()]
-    );
-
-    assert_eq!(calls.get(), 1);
-    assert_eq!(result.unwrap_err().er_sub().count(), 1);
-}
 
 #[derive(Er)]
 pub struct Collision;

@@ -1,6 +1,7 @@
-#[cfg(er_unsync)]
 use crate::ErBoxedInput;
 use crate::aggregate::ErAggregateItems;
+#[cfg(not(er_unsync))]
+use crate::impls::boxed::freeze;
 use crate::impls::saved;
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 use crate::impls::shared_tree::ErSharedBranch;
@@ -10,7 +11,6 @@ use crate::{
     ErBoxError, ErBranch, ErFindAll, ErInput, ErInputMut, ErLevel, ErSaved, ErSources, ErSub,
     ErValue, ErValueStorage, ErWalkTree, IntoErBranch,
 };
-#[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 use alloc::boxed::Box;
 use alloc::{string::String, vec::Vec};
 use core::{
@@ -369,8 +369,6 @@ impl<E: IntoErBranch<Input>, Input> ErInput<Input> for E {
     }
 }
 
-// These boxes coerce to ErBoxError, std just doesn't give them an Into impl.
-#[cfg(er_unsync)]
 macro_rules! boxed_input {
     ($($bounds:tt)*) => {
         impl IntoErBranch<ErBoxedInput> for Box<dyn Error $($bounds)*> {
@@ -383,7 +381,11 @@ macro_rules! boxed_input {
 
             #[cfg_attr(feature = "src_locations", track_caller)]
             fn into_er_branch(self) -> ErBranch {
+                #[cfg(er_unsync)]
                 let error: ErBoxError = self;
+                #[cfg(not(er_unsync))]
+                let error = freeze(&*self);
+
                 error.into_er_branch()
             }
         }
@@ -394,11 +396,11 @@ macro_rules! boxed_input {
         }
     };
 }
+#[cfg(not(er_unsync))]
+boxed_input!();
 #[cfg(er_unsync)]
 boxed_input!(+ Send + Sync);
-#[cfg(er_unsync)]
 boxed_input!(+ Send);
-#[cfg(er_unsync)]
 boxed_input!(+ Sync);
 
 impl<E: Into<ErBoxError>> IntoErBranch for E {

@@ -31,7 +31,7 @@ pub fn ingestion() {
     assert!(boxed.er(StageErr::new).er_contains::<io::Error>());
 
     let boxed: ErBoxError = Box::new(io::Error::from(io::ErrorKind::NotFound));
-    let tree = boxed.er_with::<io::Error, _>(|err| {
+    let tree = boxed.er_with::<io::Error>(|err| {
         io::Error::from(err.downcast_ref::<io::Error>().unwrap().kind())
     });
     assert_eq!(tree.top.kind(), io::ErrorKind::NotFound);

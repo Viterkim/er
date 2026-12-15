@@ -85,6 +85,16 @@ pub fn expand(
         }
     } else {
         quote! {
+            impl #impl_generics ::core::convert::From<#alloc::boxed::Box<#inner>> for #wrap #type_generics #where_clause {
+                fn from(#tree: #alloc::boxed::Box<#inner>) -> Self {
+                    Self { tree: *#tree }
+                }
+            }
+            impl #impl_generics ::core::convert::From<#wrap #type_generics> for #alloc::boxed::Box<#inner> #where_clause {
+                fn from(#wrapped: #wrap #type_generics) -> Self {
+                    #alloc::boxed::Box::new(#wrapped.tree)
+                }
+            }
             impl #impl_generics #er_path::er_internal::impls::saved::ErOwnedFailure for #wrap #type_generics #where_clause {
                 fn tree_mut(&mut self) -> &mut #inner {
                     &mut self.tree
@@ -158,7 +168,13 @@ pub fn expand(
             impl #branch_impl #wrap #type_generics #branch_where {
                 /// Build the new top from fields taken from the old top.
                 #[track_caller]
-                pub fn er_with<#new_top, #mode>(self, #top: impl #er_path::er_internal::ErWithFields<#branch_root, #new_top, #mode>) -> #er_path::ErTree<#new_top>
+                pub fn er_with<#new_top>(
+                    self,
+                    #top: impl #er_path::er_internal::ErWithFields<
+                        #branch_root,
+                        Fields: #er_path::er_internal::ErIntoError<#new_top, impl #er_path::er_internal::ErForm>,
+                    >,
+                ) -> #er_path::ErTree<#new_top>
                 where
                     #new_top: ::core::error::Error + 'static,
                 {
@@ -167,7 +183,13 @@ pub fn expand(
 
                 /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the old top.
                 #[track_caller]
-                pub fn er_with_mut<#new_top, #mode>(self, #top: impl #er_path::er_internal::ErWithMutFields<#branch_root, #new_top, #mode>) -> #er_path::ErTree<#new_top>
+                pub fn er_with_mut<#new_top>(
+                    self,
+                    #top: impl #er_path::er_internal::ErWithMutFields<
+                        #branch_root,
+                        Fields: #er_path::er_internal::ErIntoError<#new_top, impl #er_path::er_internal::ErForm>,
+                    >,
+                ) -> #er_path::ErTree<#new_top>
                 where
                     #new_top: ::core::error::Error + 'static,
                 {

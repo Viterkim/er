@@ -1,13 +1,15 @@
 use crate::aggregate::{self, ErAggregateItems};
+#[cfg(not(er_unsync))]
+use crate::impls::boxed::freeze;
 use crate::impls::branch::{find_below, find_here};
 use crate::impls::saved;
 use crate::internal::caller_location;
 use crate::lines;
 use crate::{
     ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErFindAll, ErInput, ErInputMut,
-    ErLineError, ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree, ErTreeContext,
-    ErWalkTree, ErWithFields, ErWithMutFields, InternalReport, IntoErBranch, IntoErTree,
-    IntoErTreeRef,
+    ErIntoError, ErLineError, ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree,
+    ErTreeContext, ErWalkTree, ErWithFields, ErWithMutFields, InternalReport, IntoErBranch,
+    IntoErTree, IntoErTreeRef,
 };
 use crate::{ErLevel, ErSub, ErValue};
 use alloc::{boxed::Box, string::String, vec::Vec};
@@ -73,27 +75,16 @@ impl<'a> InternalReport<'a> {
         find_here(self.top).or_else(|| find_below(ErLevel::new(self.sub)))
     }
 }
-impl<E: Into<ErBoxError>, Fields> ErTreeContext<(Fields, ())> for ErTree<E> {
-    type Fields = Fields;
-
-    #[inline]
-    #[track_caller]
-    fn with_top<A: Error + 'static>(self, error: A) -> ErTree<A> {
-        with_source(error, self)
-    }
-}
-#[cfg(er_unsync)]
-#[diagnostic::do_not_recommend]
-impl<E, Fields> ErTreeContext<(Fields, ErBoxedInput)> for ErTree<E>
+impl<E, A, P, Form, Input> ErTreeContext<E, A, (Form, Input)> for P
 where
-    Self: IntoErBranch<ErBoxedInput>,
+    ErTree<E>: IntoErBranch<Input>,
+    P: ErIntoError<A, Form>,
+    A: Error + 'static,
 {
-    type Fields = Fields;
-
     #[inline]
     #[track_caller]
-    fn with_top<A: Error + 'static>(self, error: A) -> ErTree<A> {
-        with_source(error, self)
+    fn with_top(self, tree: ErTree<E>) -> ErTree<A> {
+        with_source(self.er_into_error(), tree)
     }
 }
 impl<E> ErTree<E> {
@@ -101,44 +92,38 @@ impl<E> ErTree<E> {
     ///
     /// `let error = error.er_with(|err| err.code);`
     #[track_caller]
-    pub fn er_with<A, Mode>(
+    pub fn er_with<A>(
         self,
-        fields: impl ErWithFields<E, A, <Self as ErTreeContext<Mode>>::Fields>,
+        fields: impl ErWithFields<E, Fields: ErTreeContext<E, A, impl Sized>>,
     ) -> ErTree<A>
     where
-        Self: ErTreeContext<Mode>,
         A: Error + 'static,
     {
-        let error = fields.er_with_fields(&self.top);
-        self.with_top(error)
+        fields(&self.top).with_top(self)
     }
 
     /// Like `.er_with()`, but borrows `&mut E` so you can `.take()` fields out of the old top.
     #[track_caller]
-    pub fn er_with_mut<A, Mode>(
+    pub fn er_with_mut<A>(
         mut self,
-        fields: impl ErWithMutFields<E, A, <Self as ErTreeContext<Mode>>::Fields>,
+        fields: impl ErWithMutFields<E, Fields: ErTreeContext<E, A, impl Sized>>,
     ) -> ErTree<A>
     where
-        Self: ErTreeContext<Mode>,
         A: Error + 'static,
     {
-        let error = fields.er_with_mut_fields(&mut self.top);
-        self.with_top(error)
+        fields(&mut self.top).with_top(self)
     }
 
-    /// Like `.er_with()`, but the closure gets the whole tree.
+    /// Like `.er_with()`, but you get the whole tree in the closure.
     #[track_caller]
-    pub fn er_with_tree<A, Mode>(
+    pub fn er_with_tree<A>(
         self,
-        fields: impl ErWithFields<Self, A, <Self as ErTreeContext<Mode>>::Fields>,
+        fields: impl ErWithFields<Self, Fields: ErTreeContext<E, A, impl Sized>>,
     ) -> ErTree<A>
     where
-        Self: ErTreeContext<Mode>,
         A: Error + 'static,
     {
-        let error = fields.er_with_fields(&self);
-        self.with_top(error)
+        fields(&self).with_top(self)
     }
 
     #[inline]
@@ -244,7 +229,7 @@ impl<E> ErTree<E> {
     }
 
     /// Add an error, tree or Result below the current top. Successful Results are skipped.
-    /// An existing tree keeps its location. A plain error has no location of its own.
+    /// An existing tree keeps its location. A plain error gets the line where you call `.er_add()`.
     /// Pass a collection or iterator to add several. Use `er_add!(tree, [first, second])` for different types.
     #[track_caller]
     #[inline]
@@ -347,7 +332,6 @@ impl<E: Into<ErBoxError>> ErInputMut for ErTree<E> {
     }
 }
 
-#[cfg(er_unsync)]
 macro_rules! boxed_top {
     ($top:ty) => {
         impl IntoErBranch<ErBoxedInput> for ErTree<$top> {
@@ -359,7 +343,10 @@ macro_rules! boxed_top {
 
             #[inline]
             fn into_er_branch(self) -> ErBranch {
-                self.into_branch(|top| top)
+                #[cfg(er_unsync)]
+                return self.into_branch(|top| top);
+                #[cfg(not(er_unsync))]
+                self.into_branch(|top| freeze(&*top))
             }
         }
         impl ErInputMut<ErBoxedInput> for ErTree<$top> {
@@ -369,11 +356,11 @@ macro_rules! boxed_top {
         }
     };
 }
+#[cfg(not(er_unsync))]
+boxed_top!(Box<dyn Error>);
 #[cfg(er_unsync)]
 boxed_top!(Box<dyn Error + Send + Sync>);
-#[cfg(er_unsync)]
 boxed_top!(Box<dyn Error + Send>);
-#[cfg(er_unsync)]
 boxed_top!(Box<dyn Error + Sync>);
 
 #[inline]

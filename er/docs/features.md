@@ -18,7 +18,7 @@ Also lets `ErShared<PathBuf>` fields take `&Path` or `&str`, like a plain `PathB
 
 ## macros
 
-Convenience macros like `#[derive(Er)]`, `#[derive(ErFormat)]`, `er_new!`, `er_all!`, `er_try!`, `er_add!`, `er_bail!` and `er_assert_err!`.
+Convenience macros like `#[derive(Er)]`, `#[derive(ErFormat)]`, `er_new!`, `er_all!`, `er_until_ok!`, `er_add!`, `er_bail!` and `er_assert_err!`.
 
 ## src_locations
 
@@ -40,12 +40,12 @@ Turns on `std`. [Capturing and printing traces](examples.md#stack-traces).
 
 ```toml
 [dependencies]
-er = { version = "0.11", features = ["small_path_src"] }
+er = { version = "0.12", features = ["small_path_src"] }
 ```
 
 ```toml
 [dependencies]
-er = { version = "0.11", default-features = false, features = ["macros", "src_locations"] }
+er = { version = "0.12", default-features = false, features = ["macros", "src_locations"] }
 ```
 
 ## Unsync / Single threaded platform
@@ -53,5 +53,5 @@ er = { version = "0.11", default-features = false, features = ["macros", "src_lo
 If you've got a platform that uses Rc/RefCell you can use the `er-unsync` version of the crate. Keep the name `er` so the derives can find it. It leaves `std` off by default since it's mostly for single threaded embedded stuff.
 
 ```toml
-er = { package = "er-unsync", version = "0.11" }
+er = { package = "er-unsync", version = "0.12" }
 ```

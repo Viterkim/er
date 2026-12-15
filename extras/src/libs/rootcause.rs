@@ -9,10 +9,7 @@ pub fn layer0<P: Payload>(port: u32, fails: bool) -> Result<u32, Report> {
 layers!(Result<u32, Report>, |inner, port| Ok(inner.context_with(|| P::text(port))?));
 
 pub fn hundred(ports: impl Iterator<Item = Port>) -> Report<String> {
-    let mut errors = ReportCollection::new();
-    for port in ports {
-        errors.push(report!(port).into_dynamic().into_cloneable());
-    }
+    let errors: ReportCollection<Port> = ports.map(|port| report!(port)).collect();
 
     errors.context(format!("could not start {}", 85))
 }

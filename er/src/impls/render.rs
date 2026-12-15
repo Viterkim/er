@@ -115,16 +115,7 @@ impl<'a, 'p, W: fmt::Write + ?Sized> LineWriter<'a, 'p, W> {
     #[inline(never)]
     fn write_lines(&mut self, text: &str) -> fmt::Result {
         let mut rest = text;
-        let check_cr = text.len() < 24 || has_cr(text);
-        loop {
-            let next = if check_cr {
-                rest.as_bytes()
-                    .iter()
-                    .position(|byte| matches!(byte, b'\r' | b'\n'))
-            } else {
-                rest.find('\n')
-            };
-            let Some(index) = next else { break };
+        while let Some(index) = find_break(rest) {
             if index > 0 {
                 self.write_fragment(&rest[..index])?;
             }
@@ -155,6 +146,18 @@ impl<W: fmt::Write + ?Sized> fmt::Write for LineWriter<'_, '_, W> {
 
         if text.len() < 8 {
             if text.bytes().any(|byte| byte < b' ') {
+                return self.write_lines(text);
+            }
+        } else if text.len() <= 16
+            && let Some(first) = text.as_bytes().first_chunk::<8>()
+            && let Some(last) = text.as_bytes().last_chunk::<8>()
+        {
+            // The first 8 and the last 8 overlap, that's faster than checking the leftovers one by one.
+            if first
+                .iter()
+                .zip(last)
+                .fold(false, |found, (&a, &b)| found | (a.min(b) < b' '))
+            {
                 return self.write_lines(text);
             }
         } else if text.len() >= 64 && self.prefix.is_empty() {
@@ -190,6 +193,24 @@ impl<W: fmt::Write + ?Sized> fmt::Write for LineWriter<'_, '_, W> {
 
         Ok(())
     }
+}
+
+// Weird on purpose, with one bit per byte LLVM checks 16 at a time.
+#[inline]
+fn find_break(text: &str) -> Option<usize> {
+    let (chunks, rest) = text.as_bytes().as_chunks::<16>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let breaks = chunk.iter().enumerate().fold(0u16, |mask, (i, byte)| {
+            mask | (u16::from(matches!(byte, b'\r' | b'\n')) << i)
+        });
+        if breaks != 0 {
+            return Some(index * 16 + breaks.trailing_zeros() as usize);
+        }
+    }
+
+    rest.iter()
+        .position(|byte| matches!(byte, b'\r' | b'\n'))
+        .map(|index| chunks.len() * 16 + index)
 }
 
 // Weird on purpose, without an early return it checks several bytes at once.

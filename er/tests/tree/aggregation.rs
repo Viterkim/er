@@ -50,9 +50,9 @@ pub fn direct_result() {
         }
     }
 
-    let success: ErResult<(), Batch> = er_all!(Batch, backup(true));
+    let success: ErResult<_, Batch> = er_all!(Batch, [backup(true)]);
     assert!(success.is_ok());
-    let failure: ErResult<(), Batch> = er_all!(Batch, backup(false));
+    let failure: ErResult<_, Batch> = er_all!(Batch, [backup(false)]);
     assert_eq!(items(&failure.unwrap_err()), [7]);
 
     assert!(ErTree::from(Batch).er_add(backup(true)).sub.is_empty());
@@ -64,7 +64,7 @@ pub fn borrowed_failures() {
     let mut shared = [ErTree::new(Item(1), [Item(2)]).er_share()];
     let mut results = [Err::<(), _>(shared[0].clone())];
 
-    let tree: ErTree<Batch> = er_all!((), &mut results[0]).unwrap_err();
+    let tree: ErTree<Batch> = er_all!((), [&mut results[0]]).unwrap_err();
     let tree = tree.er_add(&results[..]);
     let tree = tree.er_add(results.iter_mut());
     let tree = tree.er_add(shared.iter_mut());
@@ -113,7 +113,7 @@ pub fn append_mixed() {
 pub fn append_pending() {
     let pending = er_add!(Batch, []);
     let pending = er_add!(pending, [Item(1), Err::<(), _>(Item(2))]);
-    let pending: ErTree<Batch> = er_add!(pending, Some(Item(3)));
+    let pending: ErTree<Batch> = er_add!(pending, Item(3));
 
     assert_eq!(items(&pending), [1, 2, 3]);
 }
@@ -134,48 +134,21 @@ pub fn append_after_save() {
 
 #[test]
 pub fn every_result() {
-    let mut visited = 0;
+    let visited = Cell::new(0);
     let results = [Ok(7), Err(Item(1)), Ok(8), Err(Item(2))]
         .into_iter()
         .inspect(|_| {
-            visited += 1;
+            visited.set(visited.get() + 1);
         });
 
-    let tree: ErTree<Batch> = er_all!(
-        || {
-            assert_eq!(visited, 4);
+    let tree = results
+        .er_collect_all::<Vec<_>, _>(|| {
+            assert_eq!(visited.get(), 4);
             Batch
-        },
-        results,
-    )
-    .unwrap_err();
+        })
+        .unwrap_err();
 
     assert_eq!(items(&tree), [1, 2]);
-}
-
-#[test]
-pub fn no_failures() -> ErTest {
-    let parents = Cell::new(0);
-    let parent = || {
-        parents.set(parents.get() + 1);
-        Batch
-    };
-
-    let successes: Vec<Result<u8, Item>> = vec![Ok(7), Ok(8)];
-    er_all!(parent, successes)?;
-    er_all!(parent, [])?;
-
-    let value = RefCell::new(0);
-    er_all!(
-        parent,
-        [Ok::<_, Item>(value.borrow_mut()), {
-            *value.borrow_mut() = 7;
-            Ok::<_, Item>(())
-        },]
-    )?;
-    assert_eq!(parents.get(), 0);
-
-    Ok(())
 }
 
 #[test]
@@ -195,7 +168,7 @@ pub fn inferred_batch() {
         let mut result = Ok(());
 
         for index in 0..2 {
-            result = er_all!((), [result, Item(index)]);
+            result = er_all!((), [result, Item(index)]).map(|_| ());
         }
 
         result
@@ -236,7 +209,10 @@ pub fn mixed() {
 #[test]
 pub fn collect() {
     fn decode(input: &[&str]) -> ErResult<Vec<u8>, Batch> {
-        input.iter().map(|value| value.parse()).er_collect(())
+        input
+            .iter()
+            .map(|value| value.parse())
+            .er_collect_until_err(())
     }
 
     assert_eq!(decode(&["7", "8"]).er_report().unwrap(), [7, 8]);
@@ -247,13 +223,14 @@ pub fn collect() {
         parents.set(parents.get() + 1);
         9
     };
-    let values: ErResult<Vec<_>, Item> = [Ok::<_, Item>(7)].into_iter().er_collect(context);
+    let values: ErResult<Vec<_>, Item> =
+        [Ok::<_, Item>(7)].into_iter().er_collect_until_err(context);
     values.er_report().unwrap();
     assert_eq!(parents.get(), 0);
 
     let error = ErTree::new(Item(1), [Item(2)]);
     let mut input = [Ok(7), Err(error), Ok(8)].into_iter();
-    let result: ErResult<Vec<_>, Item> = input.by_ref().er_collect(context);
+    let result: ErResult<Vec<_>, Item> = input.by_ref().er_collect_until_err(context);
     assert_eq!(input.next().unwrap().er_report().unwrap(), 8);
     assert_eq!(items(&result.unwrap_err()), [9, 1, 2]);
 }
@@ -268,7 +245,7 @@ pub fn short_collection() {
         }
     }
 
-    let result: ErResult<First, Batch> = [Ok(7), Err(Item(1))].into_iter().er_collect(());
+    let result: ErResult<First, Batch> = [Ok(7), Err(Item(1))].into_iter().er_collect_until_err(());
     assert!(result.is_ok());
 }
 
@@ -287,7 +264,7 @@ pub fn collection_stops_on_error() {
 
     let mut pulled = 0;
     let source = [Err(Item(1)), Ok(7)].into_iter().inspect(|_| pulled += 1);
-    let _: ErResult<TryAgain, Batch> = source.er_collect(());
+    let _: ErResult<TryAgain, Batch> = source.er_collect_until_err(());
 
     assert_eq!(pulled, 1);
 }
@@ -327,11 +304,11 @@ pub fn collect_all() {
 }
 
 #[test]
-pub fn try_values() -> ErTest {
+pub fn all_values() -> ErTest {
     let parents = Cell::new(0);
     let text = String::from("borrowed");
     let owned = String::from("owned");
-    let (owned, borrowed, number) = er_try!(
+    let (owned, borrowed, number) = er_all!(
         {
             parents.set(parents.get() + 1);
             || Batch
@@ -349,75 +326,50 @@ pub fn try_values() -> ErTest {
     );
     assert_eq!(parents.get(), 0);
 
-    let (_,): (u8,) = er_try!(Batch, [Ok::<_, Item>(7)])?;
-    er_try!(|| Batch, [])?;
+    let (_,): (u8,) = er_all!(Batch, [Ok::<_, Item>(7)])?;
     Ok(())
 }
 
-pub mod constants {
-    use super::Batch;
-    use er::*;
+#[test]
+#[expect(non_upper_case_globals, reason = "macro binding collisions")]
+pub fn bindings() -> ErTest {
+    const __er_root: u8 = 7;
+    const __er_bail_tree: u8 = 8;
+    const __er_assert_error: u8 = 9;
 
-    #[expect(non_upper_case_globals, reason = "macro binding collisions")]
-    pub mod names {
-        pub const __er_value_0: u8 = 85;
-        pub const __er_value_1: u8 = 86;
-        pub const __er_errors: u8 = 87;
-        pub const __er_results: u8 = 88;
-        pub const __er_tree: u8 = 89;
-        pub const __er_item: u8 = 90;
-        pub const __er_make: u8 = 91;
+    macro_rules! hidden {
+        () => {
+            Item(__er_root + __er_bail_tree + __er_assert_error)
+        };
     }
-    use names::*;
 
-    #[test]
-    pub fn bindings() -> ErTest {
-        macro_rules! hidden {
-            () => {
-                __er_results + __er_make
-            };
-        }
-
-        let values: ErResult<_, Batch> = er_try!(
-            (),
-            [Ok::<_, Batch>(__er_value_0), Ok::<_, Batch>(__er_value_1)]
-        );
-        assert_eq!(values.er_unwrap(), (85, 86));
-
-        let mut number = 7;
-        let _: ErResult<_, Batch> = er_try!(
-            || {
-                assert_eq!(number, 7);
-                Batch
-            },
-            [Ok::<_, Batch>(&mut number), Err::<(), _>(Batch)]
-        );
-        let _: ErResult<(), Batch> = er_all!(
-            || {
-                assert_eq!(number, 7);
-                Batch
-            },
-            [Ok::<_, Batch>(&mut number), Err::<&mut u8, _>(Batch)]
-        );
-
-        let result: ErResult<(), Batch> = er_all!((), [Ok::<_, Batch>(__er_results)]);
-        result?;
-        let failed: ErResult<(), super::Item> = er_all!(|_| hidden!(), [Err::<(), _>(Batch)]);
-        assert_eq!(failed.unwrap_err().top.0, 179);
-        let result: ErResult<(), Batch> = er_all!((), [Ok::<_, Batch>(__er_item)].into_iter());
-        result?;
-
-        let tree = er_add!(er_new!(Batch), [Ok::<_, Batch>(__er_tree)]);
-        let _ = er_add!(tree, [Ok::<_, Batch>(__er_item)].into_iter());
-
-        Ok(())
+    fn fail() -> ErResult<(), Batch> {
+        er_bail!(Batch, [hidden!()]);
     }
+
+    let tree = er_assert_err!(fail());
+    assert_eq!(items(&tree), [24]);
+    er_assert_err!(Err::<(), _>(hidden!()), Item(24));
+
+    Ok(())
 }
 
 #[test]
-pub fn try_temporaries() {
+pub fn borrow_in_top() {
+    let mut number = 7;
+    let _: ErResult<_, Batch> = er_all!(
+        || {
+            assert_eq!(number, 7);
+            Batch
+        },
+        [Ok::<_, Batch>(&mut number), Err::<(), _>(Batch)]
+    );
+}
+
+#[test]
+pub fn all_temporaries() {
     let queue = RefCell::new(vec![1, 2]);
-    let result: ErResult<_, Batch> = er_try!(
+    let result: ErResult<_, Batch> = er_all!(
         (),
         [
             queue.borrow_mut().pop().ok_or(Item(1)),
@@ -429,11 +381,45 @@ pub fn try_temporaries() {
     );
 
     assert!(result.is_ok());
+
+    // The queue has to be free again before a ticket puts itself back in it, or the top error looks at it
+    pub struct Ticket<'a>(pub &'a RefCell<Vec<u8>>);
+    impl Drop for Ticket<'_> {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push(1);
+        }
+    }
+    *queue.borrow_mut() = vec![1, 2];
+    let result: ErResult<_, Batch> = er_all!(
+        (),
+        queue.borrow_mut().drain(..).map(|n| if n == 1 {
+            Ok(Ticket(&queue))
+        } else {
+            Err(Item(n))
+        })
+    );
+    assert!(result.is_err());
+    queue.borrow_mut().clear();
+
+    let left = |()| queue.borrow().len() as u8;
+    queue.borrow_mut().push(1);
+    let result: ErResult<_, Item> = er_all!(
+        left,
+        queue.borrow_mut().drain(..).map(|n| Err::<(), _>(Item(n)))
+    );
+    assert!(result.is_err());
+
+    queue.borrow_mut().push(1);
+    let result: ErResult<_, Item> = er_until_ok!(
+        left,
+        queue.borrow_mut().drain(..).map(|n| Err::<(), _>(Item(n)))
+    );
+    assert!(result.is_err());
 }
 
 #[test]
-pub fn try_tree() {
-    let result: ErResult<((), String, (), bool), Item> = er_try!(
+pub fn all_tree() {
+    let result: ErResult<((), String, (), bool), Item> = er_all!(
         |_| 9u8,
         [
             ErTree::new(Item(1), [Item(2)]),
@@ -445,7 +431,7 @@ pub fn try_tree() {
     assert_eq!(items(&result.unwrap_err()), [9, 1, 2, 3]);
 
     let state = RefCell::new(7);
-    let result: ErResult<_, Batch> = er_try!(
+    let result: ErResult<_, Batch> = er_all!(
         || {
             *state.borrow_mut() = 85;
             Batch
@@ -456,4 +442,35 @@ pub fn try_tree() {
         }]
     );
     let _ = result.unwrap_err();
+}
+
+#[test]
+pub fn until_ok() -> ErTest {
+    let kept_going = Cell::new(false);
+    let result: ErResult<_, Batch> = er_until_ok!(
+        (),
+        [
+            Err(Item(1)),
+            Ok::<_, io::Error>(85),
+            Ok::<_, Item>({
+                kept_going.set(true);
+                7
+            }),
+        ]
+    );
+    let (value, failed) = result?;
+
+    assert_eq!(value, 85);
+    assert!(!kept_going.get());
+    assert!(failed.is_some());
+
+    let mut runs = 0;
+    let results = [Err(Item(1)), Ok(85), Ok(7)]
+        .into_iter()
+        .inspect(|_| runs += 1);
+    let result: ErResult<_, Batch> = er_until_ok!((), results);
+
+    assert_eq!(result?.0, 85);
+    assert_eq!(runs, 2);
+    Ok(())
 }

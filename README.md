@@ -6,7 +6,7 @@ Design typed errors around what your caller cares about, not what errors you get
 
 ```toml
 [dependencies]
-er = "0.11"
+er = "0.12"
 ```
 
 [Full examples / usage patterns](er/docs/examples.md)
@@ -34,7 +34,7 @@ pub fn read_file(path: &Path) -> ErResult<String, FileErr> {
 Printed with `.er_report()`
 
 ```text
-FileErr { path: "/file/path/missing.txt" } @ src/main.rs:11:26
+FileErr { path: "/file/path/missing.txt" } @ src/main.rs:12:26
 `- No such file or directory (os error 2)
 ```
 
@@ -194,22 +194,24 @@ pub fn check_config_collect(path: &Path, port: &str, enabled: &str) -> ErResult<
         read_config_file(path),
         port.parse::<u16>(),
         enabled.parse::<bool>(),
-    ])
+    ])?;
+
+    Ok(())
 }
 ```
 
 ```text
-ConfigErr { port: "nope", enabled: "nah" } @ src/main.rs:46:5
+ConfigErr { port: "nope", enabled: "nah" } @ src/main.rs:44:5
 |- ReadConfigFileErr @ src/main.rs:19:21
-|  `- FileErr { path: "/file/path/missing.txt" } @ src/main.rs:11:26
+|  `- FileErr { path: "/file/path/missing.txt" } @ src/main.rs:12:26
 |     `- No such file or directory (os error 2)
-|- invalid digit found in string @ src/main.rs:48:9
-`- provided string was not `true` or `false` @ src/main.rs:49:9
+|- invalid digit found in string @ src/main.rs:46:9
+`- provided string was not `true` or `false` @ src/main.rs:47:9
 ```
 
 ## Using 'er'
 
-You(or your agent) should read [examples / patterns docs](er/docs/examples.md), with common mistakes in [good and bad](er/docs/good-and-bad.md).
+You (or your agent) should read the [examples / patterns](er/docs/examples.md), with common mistakes in [good and bad](er/docs/good-and-bad.md).
 
 ### Helpers / constructors
 
@@ -219,9 +221,9 @@ Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
 Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
 
-For owned values or a lookup like `user.name()` you should use a closure: `.er(|_| (path, user.name()))`.
+For owned values or a lookup like `user.name()` you should use a closure: `.er(|()| (path, user.name()))`.
 
-The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
+The type is inferred so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
 ### Making errors
 
@@ -230,31 +232,36 @@ Most functions that deal with errors should have their own error type directly a
 ```rust
 // You don't have to do '#[er(fmt)]' and you don't have to 'hide' what's going on.
 #[derive(Er)]
-pub struct MyFuncErr;
-
-pub fn my_func() -> ErResult<(), MyFuncErr> {
-    something_else().er(())?;
-    // more real code here...
+pub struct PortErr {
+    pub input: String,
 }
 
-// Relevant context for your logs / consumer 
+pub fn port(input: &str) -> ErResult<u16, PortErr> {
+    input.parse().er(input)
+}
+
+// Relevant context for your logs / consumer
 #[derive(Er)]
-pub struct MyOtherErr {
+pub struct LoadPortErr {
     pub path: PathBuf,
     // Include messages in the type itself, don't use `#[er(fmt)]`
     pub msg: &'static str,
 }
 
-pub fn other_func(path: &str) -> ErResult<(), MyOtherErr> {
+pub fn load_port(path: &Path) -> ErResult<u16, LoadPortErr> {
     // Usually pass values directly, no .as_ref()/.as_str()
-    if path.is_empty() {
-        er_bail!((path, "no file given"));
+    let text = read_to_string(path).er((path, "can't read port file"))?;
+    let input = text.trim();
+
+    if input.is_empty() {
+        er_bail!((path, "no port given"));
     }
-    my_func().er((path, "some cool msg"))
+
+    port(input).er((path, "invalid port"))
 }
 ```
 
-Your errors shouldn't be huge pyramids. Give your caller data to control logic/flow (the lower errors are there for printing below automatically, and your data/flow is what you decide). 
+Your errors shouldn't be huge pyramids. Give your caller data to control logic/flow (the lower errors are there for printing below automatically, and your data/flow is what you decide).
 
 Rust has a type system you can use... Put your message separately as a field and have the other data alongside instead of abusing 'String' and `#[er(fmt)]` (er will format it automatically).
 
@@ -314,14 +321,14 @@ It's not the user's fault when mistakes happen. There should be helpers to avoid
 
 'er' does not leak itself to your consumer of your public types, this means that your consumer does not rely on having er.
 
-Simple api with examples/patterns for all cases (for humans), with do's and dont's (for agents who might like thiserror a little too much).
+Simple api with examples/patterns for all cases (for humans), with do's and don'ts (for agents who might like thiserror a little too much).
 
 ## Unsync / Single threaded platform
 
 If you've got a platform that uses Rc/RefCell (single threaded embassy etc) you can use `er-unsync` (name it `er` so the derives can find it).
 
 ```toml
-er = { package = "er-unsync", version = "0.11" }
+er = { package = "er-unsync", version = "0.12" }
 ```
 
 ## Docs
@@ -344,7 +351,7 @@ er = { package = "er-unsync", version = "0.11" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.11.1/er/)
+[Docs.rs](https://docs.rs/er/0.12.0/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

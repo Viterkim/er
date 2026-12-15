@@ -26,7 +26,9 @@ pub trait ErWrappedItem {
 #[cfg(feature = "macros")]
 #[diagnostic::on_unimplemented(
     message = "use an error or a Result of one as a sub error, not `{T}`",
-    label = "trees and Options of them work too",
+    label = "`None` needs an error, like `find_user(id).er::<UserErr>(id)`",
+    note = "if this is a `result.err()`, pass the whole `result`. With `.er(..)` on it you lose the error",
+    note = "an `Option<Result<..>>` needs `.er_flat()` before the `.er(..)`",
     note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
 )]
 pub trait ErAggregateItem<T, Mode> {
@@ -38,7 +40,7 @@ pub trait ErAggregateItem<T, Mode> {
 }
 
 #[cfg(feature = "macros")]
-// er_try! needs the Ok type before integer fallback, for example when the next line calls text.len().
+// er_all! needs the Ok type before integer fallback, for example when the next line calls text.len().
 pub struct ErMacroItem<T, Mode>(pub T, pub PhantomData<Mode>);
 
 #[cfg(feature = "macros")]
@@ -89,7 +91,9 @@ impl<T> ErWrappedFallback<T> for ErMacroItem<T, ()> {
 #[cfg(feature = "macros")]
 #[diagnostic::on_unimplemented(
     message = "the items in `{I}` should be errors or Results of them",
-    label = "trees and Options of them work too",
+    label = "`None` needs an error, like `find_user(id).er::<UserErr>(id)`",
+    note = "if this is a `result.err()`, pass the whole `result`. With `.er(..)` on it you lose the error",
+    note = "an `Option<Result<..>>` needs `.er_flat()` before the `.er(..)`",
     note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
 )]
 pub trait ErAggregateAdd<I, Mode> {
@@ -145,17 +149,6 @@ where
         match self {
             Ok(value) => Ok(value),
             Err(error) => Err(error.into_wrapped_tree().into_er_branch()),
-        }
-    }
-}
-impl<T: ErWrappedItem> ErWrappedItem for Option<T> {
-    type Ok = Option<T::Ok>;
-
-    #[track_caller]
-    fn er_wrapped_item(self) -> Result<Self::Ok, ErBranch> {
-        match self {
-            Some(item) => item.er_wrapped_item().map(Some),
-            None => Ok(None),
         }
     }
 }

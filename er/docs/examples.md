@@ -1,6 +1,6 @@
 # Examples / Patterns
 
-All examples use `use er::*;`
+All examples use `use er::*;` (or `use er::prelude::*;` for clippy pedantic).
 
 `#[derive(Er)]` implements `Error`, `Display`, `Debug` and helpers.
 
@@ -12,41 +12,45 @@ Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
 Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
 
-For values that aren't `Copy` or a lookup like `user.name()`, use a closure: `.er(|_| (a, b))` or `.er(|_| (path, user.name()))`.
+For values that aren't `Copy` or a lookup like `user.name()`, use a closure: `.er(|()| (a, b))` or `.er(|()| (path, user.name()))`.
 
-The type is infered so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
+The type is inferred so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
-Give each fallible function its own error type so `?` can't silently pass the same error all the way up without adding context. 
+Give each fallible function its own error type so `?` can't silently pass the same error all the way up without adding context.
 
 Keep the cases your caller cares about! (the tree keeps the original errors underneath).
 
 Don't specify the type everywhere, inference works.
 
-On things like Option<> you don't have to use Some(v)/.into().
-
 ```rust
 // Put your error type directly above your function.
 // You shouldn't use '#[er(fmt)]'
 #[derive(Er)]
-pub struct MyFuncErr;
+pub struct PortErr {
+    pub input: String,
+}
 
-pub fn my_func() -> ErResult<(), MyFuncErr> {
-    something_else().er(())
+pub fn port(input: &str) -> ErResult<u16, PortErr> {
+    input.parse().er(input)
 }
 
 #[derive(Er)]
-pub struct MyOtherErr {
+pub struct LoadPortErr {
     // Keep your data away from your msg (we have types in rust, don't pack stuff into a String)
-    pub path: PathBuf, 
+    pub path: PathBuf,
     pub msg: &'static str,
 }
 
-pub fn other_func(path: &str) -> ErResult<(), MyOtherErr> {
-    // Values directly, no .as_ref()/.as_str(), and Option<T> without Some().
-    if path.is_empty() {
-        er_bail!((path, "no file given"));
+pub fn load_port(path: &Path) -> ErResult<u16, LoadPortErr> {
+    // Values directly, no .as_ref()/.as_str().
+    let text = fs::read_to_string(path).er((path, "can't read port file"))?;
+    let input = text.trim();
+
+    if input.is_empty() {
+        er_bail!((path, "no port given"));
     }
-    my_func().er((path, "some cool msg"))
+
+    port(input).er((path, "invalid port"))
 }
 ```
 
@@ -114,6 +118,20 @@ pub enum EncodeErr {
 validate(msg).er("invalid message")?;
 ```
 
+Rust can't always tell which enum you mean when the Result goes in a variable or a list first, but you can just write `.er::<EncodeErr>("invalid message")` (see [Context on each sub error](#context-on-each-sub-error)).
+
+If you keep writing the same `match` just to turn `PackErr::Capacity` into `SendErr::Capacity` etc, you can give both errors a `pressure: Pressure` field and just pass the little `Copy` enum along.
+
+```rust
+#[derive(Clone, Copy, Debug)]
+pub enum Pressure {
+    Capacity,
+    Failed,
+}
+
+pack(frame).er_with(|err| (peer, err.pressure))?;
+```
+
 ## Use the previous error
 
 If you need something from the old error, `.er_with()` lets you look at it and still keep it in the tree.
@@ -146,6 +164,7 @@ There's also `.er_with_tree()` if you need something from the tree:
 pub struct AnalyzeBatchErr {
     pub device_codes: Vec<u8>,
 }
+
 pub fn analyze_batch(result: ErResult<(), ChecksErr>) -> ErResult<(), AnalyzeBatchErr> {
     result.er_with_tree(|tree| {
         tree.er_find_all::<DeviceErr>()
@@ -191,7 +210,7 @@ If a field needs a lookup like `user.name()` or an enum variant, return a closur
 
 ```rust
 let user = &user;
-let e = |msg| move |_| (path, user.name(), port, msg);
+let e = |msg| move |()| (path, user.name(), port, msg);
 
 read_file(path).er(e("read file"))?;
 connect(host, port).er(e("connect"))?;
@@ -200,9 +219,14 @@ connect(host, port).er(e("connect"))?;
 Or for an enum:
 
 ```rust
-let e = |msg| move || SyncErr::failed(path, host, msg);
+let e = |msg| move || UploadErr::failed(path, host, msg);
 
-read_file(path).er(e("read file"))?;
+let data = read_file(path).er(e("read file"))?;
+if data.is_empty() {
+    er_bail!(UploadErr::empty(path));
+}
+
+upload(&data).er(e("upload"))?;
 ```
 
 ## Print report
@@ -226,13 +250,29 @@ let result: Result<u16, String> = read_port("85").er_report();
 
 For loggers with each line separately you can use `error.for_each_line(|line| log_line(line))?`.
 
-Your `pub fn main()` can return `ErMain`. You use `.er(())?` like other unit Er errors (prints report).
+Your `main()` can return `ErMain` and use `.er(())?` even if every command in your CLI has its own error type.
 
 ```rust
 pub fn main() -> ErMain {
-    read_port("85").er(())?;
+    match command() {
+        Command::Port(input) => println!("{}", read_port(&input).er(())?),
+        Command::File(path) => print!("{}", read_file(&path).er(())?),
+    }
+
     Ok(())
 }
+```
+
+You get the whole report on stderr.
+
+```text
+$ show port nope
+Error: ReadPortErr @ src/main.rs:8:19
+`- invalid digit found in string
+
+$ show file missing85
+Error: ReadFileErr { path: "missing85" } @ src/main.rs:17:30
+`- No such file or directory (os error 2)
 ```
 
 If your program picks its own exit status, return `ErMain<ExitCode>` and finish with `Ok(code)`.
@@ -260,18 +300,34 @@ pub fn main() -> ErMain<(), ServerErr> {
 }
 ```
 
+### Browser worker
+
+Your `#[wasm_bindgen]` function is pretty much `main()` here. You can throw the whole report as a JS error.
+
+```rust
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+pub fn port(input: &str) -> Result<u16, JsError> {
+    match read_port(input) {
+        Ok(port) => Ok(port),
+        Err(error) => Err(JsError::new(&error.er_report())),
+    }
+}
+```
+
 ## Print top error
 
 ```rust
 if let Err(error) = read_file(Path::new("missing85")) {
     eprintln!("{}", error.top);
-    println!("Missing: {}", error.top.path.display());
+    println!("File: {}", error.top.path.display());
 }
 ```
 
 ```text
 ReadFileErr { path: "missing85" }
-Missing: missing85
+File: missing85
 ```
 
 ## Helpers / Constructors
@@ -282,8 +338,9 @@ Use the return type to your advantage aka just pass fields to `.er()` in order a
 #[derive(Er)]
 pub struct ReadConfigErr {
     pub path: PathBuf,
-    pub action: String,
+    pub msg: String,
 }
+
 pub fn read_config(path: &Path) -> ErResult<String, ReadConfigErr> {
     fs::read_to_string(path).er((path, "load config"))
 }
@@ -291,11 +348,18 @@ pub fn read_config(path: &Path) -> ErResult<String, ReadConfigErr> {
 
 You don't need `ReadConfigErr::new(...)`, `path.to_path_buf()`, `String::from(...)`, or a turbofish since the return type already names `ReadConfigErr`. Same helpers work with `.er_with()` and `.er_val()`.
 
-Copy values like `&Path` or `&str` go straight in and only convert on failure. For values that aren't `Copy` or lookups like `user.name()`, use a closure `.er(|_| (a, b))` so they only run on failure.
+We don't have a path when we read the config from stdin. You can change the `path` field above to `Option<PathBuf>` and keep passing the `&Path` for files, just like with a `PathBuf`.
 
-You still get `new(...)` if you want to build it directly, or `.er(|| MyTypeErr { a, b })`.
+```rust
+pub fn read_config(path: Option<&Path>) -> ErResult<String, ReadConfigErr> {
+    match path {
+        Some(path) => fs::read_to_string(path).er((path, "load config")),
+        None => io::read_to_string(io::stdin()).er(|()| (None, "read stdin")),
+    }
+}
+```
 
-You can pass values directly without `.as_ref()` or `.as_str()`, and `Option<T>` fields take `T` without `Some(...)`.
+The `None` one needs a closure since `Option<PathBuf>` isn't `Copy`.
 
 ### Default fields
 
@@ -318,32 +382,32 @@ fs::read(path).er((path, 3, len))?;
 
 ## Shared / References
 
-Use `ErShared<T>` to keep the same data in multiple errors without copying it:
+Use `ErShared<T>` to keep the same data in multiple errors without copying it.
 
 ```rust
 use std::{fs, path::PathBuf};
 
 #[derive(Er)]
-pub struct OneErr {
+pub struct ReadSharedErr {
     pub path: ErShared<PathBuf>,
 }
 
-pub fn read_file(path: PathBuf) -> ErResult<String, OneErr> {
-    fs::read_to_string(&path).er(|_| path)
+pub fn read_shared(path: PathBuf) -> ErResult<String, ReadSharedErr> {
+    fs::read_to_string(&path).er(|()| path)
 }
 
 #[derive(Er)]
-pub struct TwoErr {
+pub struct ReadMachineErr {
     pub path: ErShared<PathBuf>,
     pub machine: String,
 }
 
-pub fn read_config(path: PathBuf, machine: &str) -> ErResult<String, TwoErr> {
-    read_file(path).er_with(|err| (err.path.clone(), machine))
+pub fn read_machine(path: PathBuf, machine: &str) -> ErResult<String, ReadMachineErr> {
+    read_shared(path).er_with(|err| (err.path.clone(), machine))
 }
 ```
 
-It's just Arc/Rc depending on the platform, don't wrap values in `ErShared::new(...)` before the call, just pass `path` (or `&path` if you only have a reference).
+It's just Arc (Rc with `er-unsync`), don't wrap values in `ErShared::new(...)` before the call, just pass `path` (or `&path` if you only have a reference).
 
 ## Sharing / reusing errors
 
@@ -411,19 +475,9 @@ println!("{}", error.top);
 ConnectErr { connection: Connection { host: "ComputerKatten", port: 85 } }
 ```
 
-## Collect values
-
-`.er_collect()` keeps the oks and stops at the first error, adding context:
-
-```rust
-pub fn read_ports(inputs: &[&str]) -> ErResult<Vec<u16>, ReadPortErr> {
-    inputs.iter().map(|input| input.parse()).er_collect(())
-}
-```
-
-Use `.er_collect_all(())` to keep going and collect every error instead. If anything failed, the collected values get dropped.
-
 ## Collect / aggregate / er_all!()
+
+Run everything. You get the values if all of it worked, or every error if it didn't.
 
 Different error types are fine here. An error or tree you already have goes straight in the list, no need for `Err(...)`.
 
@@ -436,14 +490,19 @@ pub struct ChecksErr {
     pub enabled: String,
 }
 
-pub fn check_inputs(port: &str, enabled: &str) -> ErResult<(), ChecksErr> {
-    er_all!((port, enabled), [port.parse::<u16>(), enabled.parse::<bool>()])
+pub fn read_inputs(port: &str, enabled: &str) -> ErResult<(u16, bool), ChecksErr> {
+    let (port, enabled) = er_all!(
+        (port, enabled),
+        [port.parse::<u16>(), enabled.parse::<bool>()],
+    )?;
+
+    Ok((port, enabled))
 }
 ```
 
 ### Context on each sub error
 
-Making a type for the suberrors, and giving them context:
+With a few parsers in the list, `invalid digit found in string` doesn't tell us which input was bad. Let's put each input on its own error.
 
 ```rust
 #[derive(Er)]
@@ -456,119 +515,133 @@ pub struct ConfigErr {
     pub enabled: String,
 }
 
-pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(), ConfigErr> {
+pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(u16, bool, IpAddr), ConfigErr> {
     let top_err = (path, port, enabled);
     let host = read_file(path).er(top_err)?;
 
     er_all!(top_err, [
-        port.parse::<u16>().er(|| SubErr::new(port)),
-        enabled.parse::<bool>().er(|| SubErr::new(enabled)),
-        host.trim().parse::<IpAddr>().er(|| SubErr::new(&host)),
+        port.parse::<u16>().er::<SubErr>(port),
+        enabled.parse::<bool>().er::<SubErr>(enabled),
+        host.trim().parse::<IpAddr>().er::<SubErr>(&host),
     ])
 }
 ```
 
-### Try things in order
+Rust knows the top err is a `ConfigErr` from your return type, but that tells us nothing about the sub errors in `er_all!`, they can all be different types.
 
-Try each one, return the first that works, and put the failures in the list at the end:
+Say you do `let parsed = port.parse::<u16>().er(|()| port);` and just put `parsed` in the list. This can work just because `SubErr` is the only error in your crate you can make from a `&str`. Add another one somewhere and now you get `type annotations needed` in a file you didn't even touch.
+
+This is where you'd use `.er::<SubErr>(port)` like above or `.er(|| SubErr::new(port))`. Same deal with `.er_with::<AnalyzeErr>(|err| err.code)`, `.er_with_mut()`, `.er_with_tree()` and `.er_val()`.
+
+When it's the macro itself that needs a type you can't turbofish it, so `er_new!(SubErr::new(port))` or `let error: ErTree<SubErr> = er_new!(port);`.
+
+### A Vec or an iterator
+
+Then you get a `Vec` back instead of a tuple:
 
 ```rust
+pub fn read_ports(inputs: &[&str]) -> ErResult<Vec<u16>, ReadPortErr> {
+    er_all!((), inputs.iter().map(|input| input.parse::<u16>()))
+}
+```
+
+There's also `.er_collect_all(())` for collecting into something else (like a `HashMap`), and `.er_collect_until_err(())` which stops at the first error.
+
+## Try until one works / er_until_ok!()
+
+Run this, if it fails run the next one, if that fails run the next one...
+
+```rust
+#[derive(Er)]
+pub struct ReadTextErr {
+    pub path: PathBuf,
+    pub msg: &'static str,
+}
+
+#[derive(Er)]
+pub struct LoadTextErr;
+
+pub fn load_text(path: &Path, backup: &Path) -> ErResult<String, LoadTextErr> {
+    let (text, failed) = er_until_ok!((), [
+        fs::read_to_string(path).er::<ReadTextErr>((path, "main config")),
+        fs::read_to_string(backup).er::<ReadTextErr>((backup, "backup")),
+    ])?;
+
+    if let Some(failed) = failed {
+        eprintln!("Using the backup\n{}", failed.er_report());
+    }
+
+    Ok(text)
+}
+```
+
+The backup only gets read when the first one fails, and then `failed` tells you why (you want to know your config is broken even when the backup saved you). You can write `(text, _)` if you really don't care.
+
+And when nothing works:
+
+```text
+LoadTextErr @ src/main.rs:14:26
+|- ReadTextErr { path: "config.toml", msg: "main config" } @ src/main.rs:15:34
+|  `- No such file or directory (os error 2)
+`- ReadTextErr { path: "backup.toml", msg: "backup" } @ src/main.rs:16:36
+   `- No such file or directory (os error 2)
+```
+
+It doesn't look at what went wrong, it just tries the next one. You can just do a normal `match` on your error when that matters (like only using the backup when the file is missing).
+
+`nvenc::open(fps)` gives you `Ok(None)` when you don't have that GPU. We want that to try the next one too, so flatten it and give it a name:
+
+```rust
+#[derive(Er)]
+pub struct GpuErr(pub &'static str);
+
 #[derive(Er)]
 pub struct OpenEncoderErr {
     pub fps: u32,
 }
 
 pub fn open_encoder(fps: u32) -> ErResult<Encoder, OpenEncoderErr> {
-    // These return Ok(None) when there's no such GPU
-    let nvenc = nvenc::open(fps);
-    if let Ok(Some(encoder)) = nvenc {
-        return Ok(encoder);
-    }
+    let (encoder, _) = er_until_ok!(fps, [
+        #[cfg(feature = "nvenc")]
+        nvenc::open(fps).er_flat().er::<GpuErr>("nvenc"),
+        vaapi::open(fps).er_flat().er::<GpuErr>("vaapi"),
+    ])?;
 
-    let vaapi = vaapi::open(fps);
-    if let Ok(Some(encoder)) = vaapi {
-        return Ok(encoder);
-    }
-
-    er_bail!(fps, [nvenc, vaapi])
+    Ok(encoder)
 }
 ```
 
-With no GPU at all you just get `OpenEncoderErr` with nothing under it, the `Ok(None)`s are skipped. You can put `#[cfg(..)]` on list items like in an array: `er_bail!(fps, [#[cfg(feature = "nvenc")] nvenc, vaapi])`.
-
-### In a loop
-
-Collect the failures in a `Vec` and bail with it at the end:
+You can give it a `Vec` too, but by the time you've made `vec![read_file(path), read_file(backup)]` you've already read both files. With an iterator like this we stop at the first server that answers.
 
 ```rust
 #[derive(Er)]
 pub struct ConnectErr;
 
 pub fn connect(servers: &[Server]) -> ErResult<Connection, ConnectErr> {
-    let mut failures = Vec::new();
-    for server in servers {
-        match server.connect() {
-            Ok(connection) => return Ok(connection),
-            Err(error) => failures.push(error),
-        }
-    }
-
-    er_bail!((), failures)
+    let (connection, _) = er_until_ok!((), servers.iter().map(Server::connect))?;
+    Ok(connection)
 }
+```
+
+You can't `.await` inside of `.map()`, so for async you have to write the loop yourself:
+
+```rust
+let mut failures = Vec::new();
+for server in servers {
+    match server.connect().await {
+        Ok(connection) => return Ok(connection),
+        Err(error) => failures.push(error),
+    }
+}
+
+er_bail!((), failures)
 ```
 
 If they're different types, create the error before the loop with `let mut error = er_new!(ConnectErr);` and add each failure with `error = error.er_add(failure)`.
 
-## Collect / try / get the values / er_try!()
-
-If you need the values `er_try!` gives them back as a tuple when everything succeeds.
-
-```rust
-pub fn read_inputs(port: &str, enabled: &str) -> ErResult<(u16, bool), ChecksErr> {
-    let (port, enabled) = er_try!(
-        (port, enabled),
-        [port.parse::<u16>(), enabled.parse::<bool>()],
-    )?;
-
-    Ok((port, enabled))
-}
-```
-
-It runs them in order and collects every failure, dropping the oks if any failed.
-
-For an iterator of the same type you can use `.er_collect_all()`.
-
 ## Add errors / er_add!()
 
 You can bunch up errors over time with `.er_add()`, it keeps the same parent and adds more sub errors.
-
-```rust
-use std::path::Path;
-
-pub fn read_with_fallback(path: &Path, fallback: &Path) -> ErResult<String, ReadFileErr> {
-    let first_error = match read_file(path) {
-        Ok(text) => return Ok(text),
-        Err(error) => error,
-    };
-
-    match read_file(fallback) {
-        Ok(text) => Ok(text),
-        Err(second_error) => Err(first_error.er_add(second_error)),
-    }
-}
-```
-
-If you have multiple errors and you want to add them to a previous one you can use `er_add!()` and they can even have different types (it drops `Ok`s and `None`s like `er_all!()`):
-
-```rust
-error = er_add!(error, [first_error, second_error]);
-```
-
-Use `er_bail!(error, [cleanup_result, second_error])` to add errors and return right away (or `er_new!` if you want the tree back):
-
-```rust
-er_bail!(error, [cleanup_result, second_error]);
-```
 
 You can also start straight from a plain error and add whatever else went wrong (like the rollback failing too):
 
@@ -578,17 +651,46 @@ let error = ImportErr::rejected(path).er_add(rollback_import());
 er_bail!(error);
 ```
 
-## Find original error
-
-`.er_find()` also checks `source()`, `.er_find_all()` gets every match and `.er_contains()` checks if a type is in there.
+To add a bunch of different error types to a tree you already have, use `er_add!` (or `er_bail!` to return right away). It skips the `Ok`s so you can just give it the whole Result.
 
 ```rust
-if let Err(error) = read_file(Path::new("missing85")) {
+let error = er_add!(error, [fs::remove_file(path), session.close()]);
+```
+
+### Cleanup
+
+We still have to close the session if listing the files fails. A `?` on `list_files()` skips the close, and a `?` on `close()` loses the listing error if both fail.
+
+`er_all!` runs both and keeps whatever failed.
+
+```rust
+#[derive(Er)]
+pub struct FilesErr;
+
+pub fn files(session: Session) -> ErResult<Vec<PathBuf>, FilesErr> {
+    let (files, ()) = er_all!((), [session.list_files(), session.close()])?;
+
+    Ok(files)
+}
+```
+
+```text
+FilesErr @ src/main.rs:19:23
+|- connection reset @ src/main.rs:19:36
+`- timed out @ src/main.rs:19:58
+```
+
+## Find original error
+
+`.er_find()` also checks `source()`, with `.er_find_all()` you get every match and `.er_contains()` checks if a type is in there.
+
+```rust
+if let Err(error) = load_text(Path::new("config.toml"), Path::new("backup.toml")) {
     if let Some(source) = error.er_find::<io::Error>() {
         println!("{:?}", source.kind());
     }
 
-    for failed in error.er_find_all::<ReadFileErr>() {
+    for failed in error.er_find_all::<ReadTextErr>() {
         println!("{}", failed.path.display());
     }
 }
@@ -687,6 +789,7 @@ For values that don't implement `Error` like `Err(85)`, put the data in your own
 pub struct DeviceErr {
     pub status: u8,
 }
+
 pub fn check_device(result: Result<(), u8>) -> ErResult<(), DeviceErr> {
     result.er_val(|v| v)
 }
@@ -730,12 +833,42 @@ pub struct ConnectErr {
     pub server: String,
     pub details: JsData,
 }
+
 pub fn connect(server: &str, result: Result<(), JsValue>) -> ErResult<(), ConnectErr> {
     result.er_val(|v| (server, v))
 }
 ```
 
+No need for `JsData::from(v)` in the closure, the field converts it for you (also if it's an `Option<JsData>`).
+
 If only some cases have that data, use an enum and put it on those variants.
+
+## Big errors
+
+Around four `String`s or `PathBuf`s clippy starts whining that your error is too big (`result_large_err`), but you can just put the tree in a `Box`. `?` and `er_bail!` still work like normal:
+
+```rust
+#[derive(Er)]
+pub struct DeployErr {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub host: String,
+    pub user: String,
+}
+
+pub fn deploy(source: &Path, target: &Path, host: &str, user: &str) -> Result<(), Box<ErTree<DeployErr>>> {
+    let e = (source, target, host, user);
+
+    let data = fs::read(source).er(e)?;
+    fs::write(target, data).er(e)?;
+
+    Ok(())
+}
+```
+
+## Boxed errors
+
+You can just use `.er(..)`. If the box isn't both `Send` and `Sync` er can only keep the text, so the report looks the same but `.er_find()` can't find those types anymore.
 
 ## Borrowed errors
 
@@ -745,13 +878,19 @@ Some libs can give you errors that borrow input (like `ParseError<'a>`) or which
 let config = parse(&text).er_fix(ParseError::into_owned).er(path)?;
 ```
 
+If it just isn't `Send` you can box it, then you still get the text of everything below it:
+
+```rust
+let surface = Surface::new(&context, window).er_fix(Box::<dyn Error>::from).er(())?;
+```
+
 You can also use it to strip stuff you don't want in your reports, like the url in a reqwest error:
 
 ```rust
 let response = client.get(url).send().await.er_fix(reqwest::Error::without_url).er(path)?;
 ```
 
-Is this just map_err? Basically yes however it only takes errors that have Display which means you can't accidentally use it on an ErTree and nuke your report.
+Is this just map_err? Basically yes, but you can only use it on errors that have Display, which means you can't accidentally use it on an ErTree and nuke your report.
 
 ## Panics
 
@@ -763,6 +902,7 @@ pub struct ReaderErr {
     pub name: String,
     pub panic: ErPanic,
 }
+
 pub fn read(name: &str) -> ErResult<Config, ReaderErr> {
     let reader = thread::spawn(load_config);
 
@@ -773,6 +913,8 @@ pub fn read(name: &str) -> ErResult<Config, ReaderErr> {
 ```text
 ReaderErr { name: "config", panic: Panic("index 85 out of range") } @ src/config.rs:12:19
 ```
+
+If you're only printing it, skip the struct and just do `eprintln!("Reader {name}: {}", ErPanic::from(cause))`.
 
 ## Nested results
 
@@ -873,7 +1015,7 @@ Error: TestError @ tests/the_best_test.rs:12:5
 test the_best_test ... FAILED
 ```
 
-Test helper functions should return normal error types (not `ErTest`), since `?` passes an `ErTest` error through without adding context. For Options, `Result<T, ()>` and `(Error, String)` pairs you can use `.er_test()?`.
+Test helper functions should return normal error types (not `ErTest`), since `?` passes an `ErTest` error through without adding context. For Options, `Result<T, ()>`, `Box<dyn Error>` and `(Error, String)` pairs you can use `.er_test()?`.
 
 When a test expects a failure you can use `er_assert_err!`. It fails on Ok or the wrong error and prints the whole report so you see what you got instead:
 
@@ -885,7 +1027,7 @@ pub fn rejects_words() -> ErTest {
 }
 ```
 
-If you want to inspect the error yourself you can do `let error = er_assert_err!(load(path));` since it gets returned.
+If you want to inspect the error yourself you can do `let error = er_assert_err!(load(path));` since you get the error back.
 
 ## Other traits
 
@@ -937,6 +1079,7 @@ Then the caller just uses `.er()` like normal:
 ```rust
 #[derive(Er)]
 pub struct ReadKindErr(pub i64);
+
 pub fn read_kind(db: &Connection, id: i64) -> ErResult<ValueKind, ReadKindErr> {
     db.query_row("SELECT kind FROM items WHERE id = ?1", [id], |row| row.get(0))
         .er(id)
@@ -983,11 +1126,13 @@ Couldn't connect to ComputerKatten on port 85
 ConnectErr { host: "ComputerKatten", port: 85 }
 ```
 
+Reports print the Display one, so if you need a field when you're debugging put it in there too.
+
 See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`, `fmt_censor` and custom formatting functions.
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0111-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0120-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap
