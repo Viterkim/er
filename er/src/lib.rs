@@ -77,7 +77,9 @@ pub mod er_internal {
 
 #[cfg(feature = "macros")]
 #[doc(hidden)]
-pub use er_macros::{__er_all_results, __er_assert_err, __er_bail_branches, __er_try_results};
+pub use er_macros::{
+    __er_add_results, __er_all_results, __er_assert_err, __er_bail_branches, __er_until_ok_results,
+};
 #[cfg(feature = "macros")]
 #[doc(inline)]
 pub use er_macros::{Er, ErFormat};

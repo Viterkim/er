@@ -24,7 +24,7 @@ struct Payload;
 
 #[test]
 fn macros() {
-    fn all(input: Result<u8, fmt::Error>) -> ErResult<(), Context<()>> {
+    fn all(input: Result<u8, fmt::Error>) -> ErResult<(u8,), Context<()>> {
         er_all!(|_| "batch", [input])
     }
 
@@ -32,15 +32,7 @@ fn macros() {
         er_bail!(|_| "settings");
     }
 
-    let iterator: ErResult<(), Context<()>> =
-        er_all!(|_| "batch", [Err::<u8, _>(fmt::Error)].into_iter());
-    let values: ErResult<(u8,), Context<()>> = er_try!(|_| "batch", [Err::<u8, _>(fmt::Error)]);
-    let errors = [
-        all(Err(fmt::Error)).unwrap_err(),
-        iterator.unwrap_err(),
-        values.unwrap_err(),
-        bail().unwrap_err(),
-    ];
+    let errors = [all(Err(fmt::Error)).unwrap_err(), bail().unwrap_err()];
     assert!(errors.into_iter().all(|tree| tree.top.label == "fallback"));
 }
 

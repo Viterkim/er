@@ -1,10 +1,11 @@
-use crate::names::{binding, identifiers, shield_bindings};
+use crate::names::{macro_bindings, shield_bindings};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 use syn::{Path, Token, parse::ParseStream, parse::Parser};
 
 pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
-    let error = binding(&identifiers(tokens.clone()), "__er_assert_error");
+    let bind = macro_bindings(tokens.clone());
+    let error = bind("assert_error");
     let shield = shield_bindings([&error]);
 
     let parse = |input: ParseStream<'_>| {

@@ -19,10 +19,10 @@ pub fn read_port(path: &Path, contents: &str) -> ErResult<u16, ReadErr> {
         .er_save("stack trace", Backtrace::force_capture)
 }
 
-pub fn load_config() -> ErResult<(), ConfigErr> {
+pub fn load_config() -> ErResult<Vec<u16>, ConfigErr> {
     let files = [("server.conf", "eighty-five"), ("backup.conf", "nope")];
     let results = files.map(|(path, contents)| read_port(Path::new(path), contents));
-    er_all!((), results)
+    results.into_iter().er_collect_all(())
 }
 
 pub fn main() {

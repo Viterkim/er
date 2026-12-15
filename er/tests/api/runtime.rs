@@ -122,7 +122,7 @@ pub fn collections() {
     let mut values = input();
     let result = values
         .by_ref()
-        .er_collect::<Vec<_>, Error>(|| Error::other("parse"));
+        .er_collect_until_err::<Vec<_>, Error>(|| Error::other("parse"));
     assert_eq!(result.unwrap_err().er_sub().count(), 1);
     assert_eq!(values.next().unwrap().unwrap(), 2);
 

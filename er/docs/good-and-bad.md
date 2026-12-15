@@ -54,11 +54,12 @@ StartErr { reason: Refused, attempt: 3 } @ src/worker.rs:31:9
 
 The type name and fields already say what happened. Adding `#[er(fmt = ..)]` usually just hides fields you actually need when something breaks (like `reason` above).
 
-## Never rebuild a tree with map_err (or drop it on bail)
+## Never rebuild a tree with map_err or er_val
 
 ```rust
 // Bad, nukes the whole tree underneath
 read_device().map_err(|err| er_new!(AnalyzeErr::new(err.top.code)))
+read_device().er_val(|err| err.top.code)
 
 // Also bad, the t tree is gone (womp womp, sad sounds)
 if let Err(t) = read_device() {
@@ -69,7 +70,7 @@ if let Err(t) = read_device() {
 read_device().er_with(|err| err.code)
 ```
 
-This is the #1 mistake from other report style error handling libs, you will one day accidentally nuke the tree, avoid map_err.
+This is the #1 mistake from other report style error handling libs, you will one day accidentally nuke the tree, avoid map_err. And `.er_val()` is for stuff like `Err(85)`, it nukes a tree just as well.
 
 If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()`.
 
@@ -101,6 +102,16 @@ ServeErr::Failed { op: 7 } @ src/serve.rs:24:9
 ```
 
 This is the tree nuke again with extra steps. With the bad one the report says the post failed and nobody knows what we were posting about. Both failures go below your error and the list skips any `Ok` results.
+
+## Don't lose the first error when you have a backup
+
+```rust
+// Bad, all you hear is that the backup is missing
+read_file(path).or_else(|_| read_file(backup))
+
+// Good, you get both (and `failed` if the backup saved you)
+let (text, failed) = er_until_ok!((), [read_file(path), read_file(backup)])?;
+```
 
 ## Carry a shared case/logical flow data up
 
@@ -147,8 +158,7 @@ match load_file(path) {
 
 The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. If you already matched out the error, just put it in `er_bail!`, no need to turn it back into an `Err` to call `.er()` on it.
 
-
-## NEVER put a tree in a field
+## NEVER put a tree in a field on your error
 
 ```rust
 // Bad
@@ -219,7 +229,7 @@ save(path).er_report()
 Saved(Result<(), ErSharedTree<SaveErr>>),
 save(path).er_share()
 // on the receiving side, you can still put an ErSharedTree under a normal owned tree, just .er() it like always
-result.er(|| HandleErr::Save)?;
+result.er(HandleErr::save)?;
 
 // Good (done with the tree / crossing a boundary, or you need Debug + Clone): finish with .er_split()
 Saved(Result<(), (SaveErr, String)>),
@@ -293,6 +303,20 @@ let _ = finished.send(result);
 `.ok()?` is the cheapest way out of an error, and after it nobody above knows anything failed. Between `.er()` and `.er_val()` you can handle pretty much anything, so don't drop into `Option` just to use `?` (only use `Option` when missing really is a normal answer).
 
 If there's a fallback, let the caller see the error and decide. And if you ignore a result with `let _ =`, leave a quick comment on why it's fine to drop.
+
+## An Option of an error is just a Result
+
+```rust
+// Bad, is None good or bad here?
+pub cleanup: Option<CleanupErr>,
+
+// Good, starts as Ok(()) and tells you how it went
+pub cleanup: Result<(), CleanupErr>,
+
+er_all!(track, [detached, cleanup, release])?;
+```
+
+`None` is always an error in Er, so you can't put that `Option` in a list. If you really do mean "the first error so far", you can just do `if let Some(error) = first { er_bail!(track, error) }`.
 
 ## Add what you know, don't pass it down
 

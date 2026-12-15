@@ -4,17 +4,15 @@ use crate::impls::{
 };
 use crate::walk::ErBranches;
 use crate::{
-    ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErErrorExt, ErFindAll, ErInput,
-    ErReportError, ErSaveInput, ErSavedResult, ErSharedTree, ErSharedTreeRefExt, ErSnapshot, ErSub,
-    ErTree, ErValue, ErValueStorage, ErWithFields, IntoErBranch, IntoErSnapshot,
+    ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErErrorExt, ErFindAll, ErForm, ErInput,
+    ErIntoError, ErReportError, ErSaveInput, ErSavedResult, ErSharedTree, ErSharedTreeRefExt,
+    ErSnapshot, ErSub, ErTree, ErValue, ErValueStorage, ErWithFields, IntoErBranch, IntoErSnapshot,
 };
-#[cfg(er_unsync)]
-use alloc::boxed::Box;
 #[cfg(er_unsync)]
 use alloc::rc::Rc as Shared;
 #[cfg(not(er_unsync))]
 use alloc::sync::Arc as Shared;
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{any::TypeId, error::Error, ops::Deref, ptr};
 
 /// An error that can go in a shared tree.
@@ -228,21 +226,27 @@ impl<E> ErSharedTree<E> {
 impl<E: ErShareable> ErSharedTree<E> {
     /// Build the new top from fields taken from the shared top.
     #[track_caller]
-    pub fn er_with<A, Mode>(self, fields: impl ErWithFields<E, A, Mode>) -> ErTree<A>
+    pub fn er_with<A>(
+        self,
+        fields: impl ErWithFields<E, Fields: ErIntoError<A, impl ErForm>>,
+    ) -> ErTree<A>
     where
         A: Error + 'static,
     {
-        let error = fields.er_with_fields(&self.tree.top);
+        let error = fields(&self.tree.top).er_into_error();
         with_source(error, self)
     }
 
-    /// Like `.er_with()`, but the closure gets the whole shared tree to search.
+    /// Like `.er_with()`, but you get the whole shared tree in the closure to search.
     #[track_caller]
-    pub fn er_with_tree<A, Mode>(self, fields: impl ErWithFields<Self, A, Mode>) -> ErTree<A>
+    pub fn er_with_tree<A>(
+        self,
+        fields: impl ErWithFields<Self, Fields: ErIntoError<A, impl ErForm>>,
+    ) -> ErTree<A>
     where
         A: Error + 'static,
     {
-        let error = fields.er_with_fields(&self);
+        let error = fields(&self).er_into_error();
         with_source(error, self)
     }
 }
@@ -299,6 +303,13 @@ impl<E> Deref for ErSharedTree<E> {
 impl<E> From<ErTree<E>> for ErSharedTree<E> {
     fn from(tree: ErTree<E>) -> Self {
         tree.er_share()
+    }
+}
+impl<E> From<Box<ErTree<E>>> for ErSharedTree<E> {
+    fn from(tree: Box<ErTree<E>>) -> Self {
+        Self {
+            tree: Shared::from(tree),
+        }
     }
 }
 impl<E: ErShareable> IntoErBranch for ErSharedTree<E> {
@@ -381,19 +392,25 @@ where
     Self: ErInput<Input>,
 {
     #[track_caller]
-    fn er_with_tree<A, Mode>(self, fields: impl ErWithFields<ErSharedTree<E>, A, Mode>) -> ErTree<A>
+    fn er_with_tree<A>(
+        self,
+        fields: impl ErWithFields<ErSharedTree<E>, Fields: ErIntoError<A, impl ErForm>>,
+    ) -> ErTree<A>
     where
         A: Error + 'static,
     {
-        with_source(fields.er_with_fields(self), self)
+        with_source(fields(self).er_into_error(), self)
     }
 }
 impl<E: BoxedShareable> ErSharedTreeRefExt<E, ErBoxedInput> for ErSharedTree<E> {
     #[track_caller]
-    fn er_with_tree<A, Mode>(self, fields: impl ErWithFields<Self, A, Mode>) -> ErTree<A>
+    fn er_with_tree<A>(
+        self,
+        fields: impl ErWithFields<Self, Fields: ErIntoError<A, impl ErForm>>,
+    ) -> ErTree<A>
     where
         A: Error + 'static,
     {
-        with_source(fields.er_with_fields(&self), self)
+        with_source(fields(&self).er_into_error(), self)
     }
 }

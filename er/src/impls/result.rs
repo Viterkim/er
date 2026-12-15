@@ -1,10 +1,10 @@
-#[cfg(er_unsync)]
 use crate::ErBoxedInput;
 use crate::impls::tree::{build_tree, with_source};
-use crate::internal::{ErInputMut, ErWithFields, ErWithMutFields, caller_location, er_make_cold};
+use crate::internal::{
+    ErInputMut, ErIntoError, ErWithFields, ErWithMutFields, caller_location, er_make_cold,
+};
 use crate::{
-    ErAllItem, ErAllOption, ErAllResult, ErBranch, ErFlat, ErFlatExt, ErLineError, ErLineInput,
-    ErOptionInput,
+    ErAllItem, ErAllResult, ErBranch, ErFlat, ErFlatExt, ErLineError, ErLineInput, ErOptionInput,
 };
 #[cfg(feature = "macros")]
 use crate::{
@@ -17,7 +17,6 @@ use crate::{
     ErSnapshotPresentationExt, ErSub, ErTree, ErValueExt, IntoErSnapshot, IntoErTree,
     IntoErTreeRef,
 };
-#[cfg(er_unsync)]
 use alloc::boxed::Box;
 use alloc::string::String;
 
@@ -30,11 +29,11 @@ impl<T: ErInput<Input>, Mode, Input> ErErrorContextExt<Mode, Input> for T {}
 impl<T: Into<ErBoxError>> ErErrorExt for T {}
 impl ErErrorExt for ErBranch {}
 
+#[cfg(not(er_unsync))]
+impl ErErrorExt<ErBoxedInput> for Box<dyn Error> {}
 #[cfg(er_unsync)]
 impl ErErrorExt<ErBoxedInput> for Box<dyn Error + Send + Sync> {}
-#[cfg(er_unsync)]
 impl ErErrorExt<ErBoxedInput> for Box<dyn Error + Send> {}
-#[cfg(er_unsync)]
 impl ErErrorExt<ErBoxedInput> for Box<dyn Error + Sync> {}
 
 impl<T, E: ErInput<Input>, Mode, Input> ErContextExt<Mode, Input> for Result<T, E> {
@@ -105,13 +104,13 @@ where
 #[inline(never)]
 #[track_caller]
 pub fn context_with<A, Mode, Input, E: ErInput<Input>>(
-    fields: impl ErWithFields<E::Error, A, Mode>,
+    fields: impl ErWithFields<E::Error, Fields: ErIntoError<A, Mode>>,
     source: E,
 ) -> ErTree<A>
 where
     A: Error + 'static,
 {
-    let error = fields.er_with_fields(source.er_input_error());
+    let error = fields(source.er_input_error()).er_into_error();
     build_tree(error, source)
 }
 
@@ -119,13 +118,13 @@ where
 #[inline(never)]
 #[track_caller]
 pub fn context_with_mut<A, Mode, Input, E: ErInputMut<Input>>(
-    fields: impl ErWithMutFields<E::Error, A, Mode>,
+    fields: impl ErWithMutFields<E::Error, Fields: ErIntoError<A, Mode>>,
     mut source: E,
 ) -> ErTree<A>
 where
     A: Error + 'static,
 {
-    let error = fields.er_with_mut_fields(source.er_input_error_mut());
+    let error = fields(source.er_input_error_mut()).er_into_error();
     build_tree(error, source)
 }
 
@@ -133,13 +132,13 @@ where
 #[inline(never)]
 #[track_caller]
 pub fn context_with_tree<A, Mode, Input, E: ErInput<Input>>(
-    fields: impl ErWithFields<E, A, Mode>,
+    fields: impl ErWithFields<E, Fields: ErIntoError<A, Mode>>,
     source: E,
 ) -> ErTree<A>
 where
     A: Error + 'static,
 {
-    let error = fields.er_with_fields(&source);
+    let error = fields(&source).er_into_error();
     build_tree(error, source)
 }
 
@@ -491,39 +490,6 @@ where
     &'a E: ErInput<Input>,
 {
     type Ok = &'a T;
-
-    #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
-        (&*self).er_all_item()
-    }
-}
-impl<T: ErAllItem<Mode>, Mode> ErAllItem<(ErAllOption, Mode)> for Option<T> {
-    type Ok = Option<T::Ok>;
-
-    #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
-        match self {
-            Some(item) => item.er_all_item().map(Some),
-            None => Ok(None),
-        }
-    }
-}
-impl<'a, T, Mode> ErAllItem<(ErAllOption, Mode)> for &'a Option<T>
-where
-    &'a T: ErAllItem<Mode>,
-{
-    type Ok = Option<<&'a T as ErAllItem<Mode>>::Ok>;
-
-    #[track_caller]
-    fn er_all_item(self) -> Result<Self::Ok, ErBranch> {
-        self.as_ref().er_all_item()
-    }
-}
-impl<'a, T, Mode> ErAllItem<(ErAllOption, Mode)> for &'a mut Option<T>
-where
-    &'a T: ErAllItem<Mode>,
-{
-    type Ok = Option<<&'a T as ErAllItem<Mode>>::Ok>;
 
     #[track_caller]
     fn er_all_item(self) -> Result<Self::Ok, ErBranch> {

@@ -67,7 +67,7 @@ pub mod tests {
         let errors = er_add!(errors, [core::fmt::Error, "bad".parse::<u16>()]);
         assert_eq!(errors.er_sub().filter_map(ErSub::as_branch).count(), 4);
 
-        let values: ErResult<_, FirmwareErr> = er_try!(
+        let values: ErResult<_, FirmwareErr> = er_all!(
             |_| Device::new(85, Secret),
             ["85".parse::<u8>(), "true".parse::<bool>()],
         );

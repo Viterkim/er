@@ -4,7 +4,7 @@ use crate::{
     ErMainSource, ErReportError, ErSub, ErTree, IntoErBranch, IntoErSnapshot, IntoErTree,
     IntoErTreeRef,
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{error::Error, fmt, slice};
 
 impl<E, X: ErMainInput<E>> From<X> for ErMainFailure<E> {
@@ -19,6 +19,12 @@ impl<E> ErMainSource for ErTree<E> {}
 impl<E> ErMainInput<E> for ErTree<E> {
     fn into_main_tree(self) -> ErTree<E> {
         self
+    }
+}
+impl<E> ErMainSource for Box<ErTree<E>> {}
+impl<E> ErMainInput<E> for Box<ErTree<E>> {
+    fn into_main_tree(self) -> ErTree<E> {
+        *self
     }
 }
 impl<E: Error + 'static> ErMainSource for E {}

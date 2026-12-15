@@ -50,9 +50,10 @@ pub struct InternalSnapshotReportRef<'a> {
 
 /// How `.er()` and the aggregation macros make the top error.
 #[diagnostic::on_unimplemented(
-    message = "use your error's fields in order, or a closure that builds it",
-    label = "like `.er(|_| (path, user.name()))` or `.er(|| MyErr::new(path, 85))`",
-    note = "you can use fields without a closure when they're all `Copy + Debug`",
+    message = "use your error's fields in order, in a closure if one isn't `Copy`",
+    label = "like `.er(|()| (path, user.name()))` or `.er(|| MyErr::new(path, 85))`",
+    note = "for an enum you can use the variant's lowercase function, like `.er(MyErr::not_found)` or `.er(|| MyErr::bad_port(85))`",
+    note = "you can skip the closure for `Copy + Debug` values that convert to the field types",
     note = "use `.er_save(title, report)` on the Result or tree, not inside the closure"
 )]
 #[doc(hidden)]
@@ -108,7 +109,7 @@ pub struct ErReady;
 /// Build the new top error from the fields returned by the closure.
 pub struct ErFields;
 
-/// `#[derive(Er)]` implements this so `.er(|_| (path, port))` can build your error from the fields.
+/// `#[derive(Er)]` implements this so `.er(|()| (path, port))` can build your error from the fields.
 #[diagnostic::on_unimplemented(
     message = "use the fields of `{Self}` in order, not `{Fields}`",
     label = "like `(path, port)`, leave out `#[er(src_location)]` and trailing `#[er(default)]` fields",
@@ -213,65 +214,35 @@ pub trait ErBuildFrom<Fields, Form>: Sized {
 }
 
 #[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "return the fields of `{A}` or a finished error from this closure",
-    label = "the closure gets `&{E}`",
-    note = "save reports after it with `.er_save(title, report)`, not inside the closure"
-)]
-pub trait ErWithFields<E: ?Sized, A, Mode>: for<'a> FnOnce(&'a E) -> Self::Input {
-    type Input;
-
+pub trait ErIntoError<A, Form> {
     #[track_caller]
-    fn er_with_fields(self, error: &E) -> A;
+    fn er_into_error(self) -> A;
 }
 
+// The bound on Fields is what lets you write `.er_with::<MyErr>(..)` and leave the rest to rustc.
 #[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "return the fields of `{A}` or a finished error from this closure",
-    label = "the closure gets `&mut {E}`",
-    note = "save reports after it with `.er_save(title, report)`, not inside the closure"
-)]
-pub trait ErWithMutFields<E: ?Sized, A, Mode>: for<'a> FnOnce(&'a mut E) -> Self::Input {
-    type Input;
-
-    #[track_caller]
-    fn er_with_mut_fields(self, error: &mut E) -> A;
-}
-
-#[doc(hidden)]
-#[cfg_attr(
-    not(er_unsync),
-    diagnostic::on_unimplemented(
-        message = "`{Self}` should own its data and be `Send + Sync` to go below another error",
-        label = "use owned data, like a `String` instead of a `&str`",
-        note = "use er-unsync if it holds an `Rc` or a `RefCell`"
-    )
-)]
-#[cfg_attr(
-    er_unsync,
-    diagnostic::on_unimplemented(
-        message = "`{Self}` should own its data to go below another error",
-        label = "use owned data, like a `String` instead of a `&str`"
-    )
-)]
-pub trait ErTreeContext<Mode> {
+pub trait ErWithFields<E: ?Sized>: for<'a> FnOnce(&'a E) -> Self::Fields {
     type Fields;
+}
 
-    #[track_caller]
-    fn with_top<A: Error + 'static>(self, error: A) -> ErTree<A>;
+#[doc(hidden)]
+pub trait ErWithMutFields<E: ?Sized>: for<'a> FnOnce(&'a mut E) -> Self::Fields {
+    type Fields;
+}
+
+#[doc(hidden)]
+pub trait ErValFields<E>: FnOnce(E) -> Self::Fields {
+    type Fields;
 }
 
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "return the fields of `{A}` or a finished error from this closure",
-    label = "the closure gets `{E}`",
-    note = "save reports after it with `.er_save(title, report)`, not inside the closure"
+    message = "return your error's fields in order, or a finished error",
+    label = "like `(path, 85)` or `MyErr::new(path, 85)`"
 )]
-pub trait ErValFields<E, A, Mode>: FnOnce(E) -> Self::Input {
-    type Input;
-
+pub trait ErTreeContext<E, A, Mode> {
     #[track_caller]
-    fn er_val_fields(self, value: E) -> A;
+    fn with_top(self, tree: ErTree<E>) -> ErTree<A>;
 }
 
 #[diagnostic::on_unimplemented(
@@ -299,6 +270,7 @@ pub trait ErTestInput<Input = ()>: Sized {
     diagnostic::on_unimplemented(
         message = "use `.er_val(|v| v)` for `{Self}` if it isn't an error",
         label = "or `#[derive(Er)]` your own type",
+        note = "if it's an `ErTree`, it comes from another version of er, `cargo tree -d` shows you which (don't `.er_val()` it, you'd lose what's below)",
         note = "an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync)"
     )
 )]
@@ -307,6 +279,7 @@ pub trait ErTestInput<Input = ()>: Sized {
     diagnostic::on_unimplemented(
         message = "use `.er_val(|v| v)` for `{Self}` if it isn't an error",
         label = "or `#[derive(Er)]` your own type",
+        note = "if it's an `ErTree`, it comes from another version of er, `cargo tree -d` shows you which (don't `.er_val()` it, you'd lose what's below)",
         note = "an error should own its data, like a `String` instead of a `&str`"
     )
 )]
@@ -405,8 +378,8 @@ pub fn ready_factory<P>(make: impl FnOnce() -> P) -> impl FnOnce() -> P {
     make
 }
 
-#[cfg(feature = "macros")]
 // Keep method lookup on this version of Er when the caller has two versions in scope.
+#[cfg(feature = "macros")]
 pub struct ErNew<T>(pub T);
 
 #[cfg(feature = "macros")]
@@ -430,8 +403,8 @@ pub trait ErNewPass<P>: Sized {
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "use an existing error or tree in `er_add!`",
-    label = "for fields, use `er_new!(\"missing\", [cause])`"
+    message = "use an existing error or tree here",
+    label = "use `.er(..)` on a Result or `er_new!(\"missing\", [cause])` for fields"
 )]
 pub trait ErAddReady<Input> {
     type Output;
@@ -473,7 +446,9 @@ pub trait ErNewFields<E, Form>: Sized {
 
 #[diagnostic::on_unimplemented(
     message = "use an error or a Result of one as a sub error, not `{Self}`",
-    label = "trees and Options of them work too",
+    label = "`None` needs an error, like `find_user(id).er::<UserErr>(id)`",
+    note = "if this is a `result.err()`, pass the whole `result`. With `.er(..)` on it you lose the error",
+    note = "an `Option<Result<..>>` needs `.er_flat()` before the `.er(..)`",
     note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
 )]
 #[doc(hidden)]
@@ -486,7 +461,6 @@ pub trait ErAllItem<Mode> {
 }
 
 pub struct ErAllResult;
-pub struct ErAllOption;
 
 pub use crate::wrapped::ErWrappedItem;
 #[cfg(feature = "macros")]

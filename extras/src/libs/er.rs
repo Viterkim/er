@@ -42,6 +42,6 @@ pub fn hundred_new(ports: impl Iterator<Item = Port>) -> ErTree<port::PortErr> {
     er_new!(85, ports)
 }
 
-pub fn hundred_all(ports: impl Iterator<Item = Port>) -> ErResult<(), port::PortErr> {
+pub fn hundred_all(ports: impl Iterator<Item = Port>) -> ErResult<Vec<()>, port::PortErr> {
     er_all!(85, ports.map(Err::<(), _>))
 }

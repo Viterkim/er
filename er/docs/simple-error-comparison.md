@@ -2,8 +2,8 @@
 
 Same bad port for every library. First the easy version, then one with the input added so we can actually see what went wrong.
 
-Links on this page: [thiserror](#thiserror-2020), [error-stack](#error-stack-080), [Er](#er-0111), [Anyhow](#anyhow-10104), [SNAFU](#snafu-092), [rootcause](#rootcause-0130),
-[exn](#exn-031), [Eros](#eros-080), [Problemo](#problemo-0013), [Nightly std::error::Report](#nightly-stderrorreport), [Others](#others)
+Links on this page: [thiserror](#thiserror-2020), [error-stack](#error-stack-080), [Er](#er-0120), [Anyhow](#anyhow-10104), [SNAFU](#snafu-092), [rootcause](#rootcause-0130),
+[exn](#exn-040), [Eros](#eros-080), [Problemo](#problemo-0013), [Nightly std::error::Report](#nightly-stderrorreport), [Others](#others)
 
 For the messy version with several errors and a public boundary, see the [tricky comparison](tricky-error-comparison.md).
 
@@ -174,7 +174,7 @@ I love the typed context and keeping the original errors. But you still need to 
 
 Error-stack needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Er (0.11.1)
+## Er (0.12.0)
 
 (hey that's this one)
 
@@ -425,13 +425,13 @@ Same errors shared, not string copies. The shared report can't be mutated direct
 
 Rootcause can do Rc/RefCell errors with Local but needs Arc.
 
-## exn (0.3.1)
+## exn (0.4.0)
 
 Personal bias: i love exn
 
 ### Lazy
 
-An empty error for the operation. thiserror supplies the impls here(you can also use derive_more, with manual impl Error), exn does the tree. [Docs](https://docs.rs/exn/0.3.1/exn/)
+Exn + thiserror
 
 ```rust
 use exn::ResultExt;
@@ -482,9 +482,9 @@ invalid port "aint_even_a_number_cmon_man", at examples/exn_context.rs:10:37
 
 `{}` prints the top, `{:?}` prints the tree/report.
 
-`raise_all` collects several failures (has to be the same type, and makes a new Exn (the tree/report type)).
+`.raise(StartErr)` on an iterator of errors collects several failures (and makes a new Exn (the tree/report type)). They can be different types now, but then you have to turn each one into an untyped `Exn` first.
 
-Native sources get copied into another frame as text (like error-stack). Those frames can't be downcast to the original source, but the error owning it still can. [Construction](https://docs.rs/exn/0.3.1/exn/struct.Exn.html#method.new)
+Native sources get copied into another frame as text (like error-stack). Those frames can't be downcast to the original source, but the error owning it still can. [Construction](https://docs.rs/exn/0.4.0/exn/struct.Exn.html#method.new)
 
 I love exn, but i got tired of typing `.or_raise()` and `.ok_or_raise()` everywhere. Exn doesn't make the types for you either, so these examples use thiserror. That little bit of friction is part of why i made Er.
 
@@ -503,13 +503,13 @@ pub fn config_port(input: &str) -> ErResult<u16, ConfigErr> {
 
 Still keeps the old error and everything below it. A `map_err` that makes a fresh tree loses that history, which is really easy to do by accident.
 
-`.er_find::<io::Error>()` finds the actual error, including inside native `source()` chains. `.er_find_all::<PortErr>()` gets all the bad ports.
+`.er_find::<io::Error>()` finds the actual error, including inside native `source()` chains. With `.er_find_all::<PortErr>()` you get all the bad ports.
 
-Exn keeps the actual errors you give it too. BUT if a library gives you a `ReadErr` with an `io::Error` inside its `source()`, exn copies that source's message into another frame. So you can SEE the io error in the report, try to find its type in that frame and get nothing. [Exn construction](https://docs.rs/exn/0.3.1/exn/struct.Exn.html#method.new).
+Exn keeps the actual errors you give it too. BUT if a library gives you a `ReadErr` with an `io::Error` inside its `source()`, exn copies that source's message into another frame. So you can SEE the io error in the report, try to find its type in that frame and get nothing. [Exn construction](https://docs.rs/exn/0.4.0/exn/struct.Exn.html#method.new).
 
-The real io error is still there in the normal `source()` of `ReadErr`. You don't even have to know it was a `ReadErr` to find it. But that means a find function has to check both the Exn frames AND the normal `source()` chains. [This one from the Exn issue](https://github.com/fast/exn/issues/65) only checks frames, so it misses the io error. `.er_find()` checks both.
+The real io error is still there in the normal `source()` of `ReadErr`. You don't even have to know it was a `ReadErr` to find it. But that means a find function has to check both the Exn frames AND the normal `source()` chains. The version after 0.4.0 gets an `.iter()` over the frames ([people asked for it](https://github.com/fast/exn/issues/65)), which is really nice! But it only goes through the frames, so you still miss the io error. `.er_find()` checks both.
 
-`er_all!((), [a(), b()])` lets the results have different types. It runs all of them, keeps the failures and drops the oks. Exn's `raise_all` needs every error to convert to the same `Exn<T>` type.
+`er_all!((), [a(), b()])` lets the results have different types. It runs all of them and gives you the values, or every failure. With Exn you pick out the failures yourself, turn each one into an untyped `Exn` so they fit in the same list, and then `.raise()` them.
 
 Snapshots in Er for storing/having owned string version of the reports:
 
@@ -677,7 +677,7 @@ println!("{error}");
 invalid port "aint_even_a_number_cmon_man": invalid digit found in string
 ```
 
-`.via(MyErr)` adds your error above the current cause without source being needed, but it returns Problem, so the signature doesn’t name your top error type, but the actual errors are kept inside.
+`.via(MyErr)` adds your error above the current cause without source being needed, but it returns Problem, so the signature doesn't name your top error type, but the actual errors are kept inside.
 
 The distinctive thing is the caller chooses how failures are dealt with, pass a ProblemReceiver to something like a parser, then choose to collect errors, stop at the first one, or process them as they arrive.
 

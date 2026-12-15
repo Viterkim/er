@@ -141,7 +141,8 @@ impl<'a> ErEvents<'a> {
         Self::from_level(error, ErLevel::new(sub), location)
     }
 
-    #[inline]
+    // Inlined so a report can skip the parts of ErEntry it doesn't print.
+    #[inline(always)]
     pub(crate) fn next_report_row(&mut self) -> Option<ErWalkItem<'a>> {
         if self.next_error.is_none() && !self.shared.show_marker {
             let mut siblings = self.branches.siblings;

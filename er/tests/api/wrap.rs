@@ -142,11 +142,11 @@ pub fn std_error() {
     assert!(failed.er_contains::<InnerErr>());
 
     let saved = Err::<(), _>(wrapped()).er_tree().er_save("request", "sent");
-    let combined: ErResult<(), HandlerErr> = er_all!((), [saved]);
+    let combined: ErResult<_, HandlerErr> = er_all!((), [saved]);
     assert!(combined.unwrap_err().er_contains::<InnerErr>());
 
     let branch = wrapped().into_er_tree().er_add(RequestErr::new("send"));
-    let combined: ErResult<(), HandlerErr> = er_all!((), [Err::<(), _>(branch)]);
+    let combined: ErResult<_, HandlerErr> = er_all!((), [Err::<(), _>(branch)]);
     assert!(combined.unwrap_err().er_contains::<RequestErr>());
 
     let shared: ErSharedTree<StandardErr<u8>> = wrapped().er_share();
@@ -163,7 +163,7 @@ pub fn std_error() {
     let mut called = false;
     let _ = Ok::<_, StandardErrWrap<u8>>(7)
         .er_tree()
-        .er_with::<HandlerErr, _>(|_| called = true);
+        .er_with::<HandlerErr>(|_| called = true);
     assert!(!called);
 }
 
@@ -183,12 +183,12 @@ pub fn generic_wrap() {
 
     let result: Result<(), GenericWrap<u8>> = Err(wrapped);
     let tree = result
-        .er_with::<RequestErr, _>(|err| err.value.to_string())
+        .er_with::<RequestErr>(|err| err.value.to_string())
         .unwrap_err();
     assert_eq!(tree.top.input, "7");
 
     let wrapped = GenericWrap::from(ErTree::new(GenericErr::new(8u8), [InnerErr]));
-    let tree = wrapped.er_with_tree::<RequestErr, _>(|tree| tree.top.value.to_string());
+    let tree = wrapped.er_with_tree::<RequestErr>(|tree| tree.top.value.to_string());
     assert_eq!(tree.top.input, "8");
 }
 

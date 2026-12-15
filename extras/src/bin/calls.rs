@@ -75,18 +75,23 @@ fn main() -> ErMain {
     });
 
     cases.extend(cases! { "Three results":
-        "er_all! all work" => |_| -> ErResult<(), StartErr> { er_all!((), [works(), works(), works()]) },
-        "er_all! one fails" => |_| -> ErResult<(), StartErr> { er_all!((), [works(), fails(), works()]) },
-        "er_all! all fail" => |_| -> ErResult<(), StartErr> { er_all!((), [fails(), fails(), fails()]) },
-        "er_try! all work" => |_| -> ErResult<_, StartErr> { er_try!((), [works(), works(), works()]) },
-        "er_try! one fails" => |_| -> ErResult<_, StartErr> { er_try!((), [works(), fails(), works()]) },
-        "er_try! all fail" => |_| -> ErResult<_, StartErr> { er_try!((), [fails(), fails(), fails()]) },
+        "er_all! all work" => |_| -> ErResult<_, StartErr> { er_all!((), [works(), works(), works()]) },
+        "er_all! one fails" => |_| -> ErResult<_, StartErr> { er_all!((), [works(), fails(), works()]) },
+        "er_all! all fail" => |_| -> ErResult<_, StartErr> { er_all!((), [fails(), fails(), fails()]) },
+    });
+
+    cases.extend(cases! { "Until one works":
+        "er_until_ok! first works" => |_| -> ErResult<_, StartErr> { er_until_ok!((), [works(), fails()]) },
+        "er_until_ok! second works" => |_| -> ErResult<_, StartErr> { er_until_ok!((), [fails(), works()]) },
+        "er_until_ok! none work" => |_| -> ErResult<_, StartErr> { er_until_ok!((), [fails(), fails()]) },
     });
 
     cases.extend(cases! { "256 results":
+        "er_all! all work" => |_| -> ErResult<_, StartErr> { er_all!((), many(|_| false)) },
+        "er_all! all fail" => |_| -> ErResult<_, StartErr> { er_all!((), many(|_| true)) },
         ".er_collect_all(()) all work" => |_| -> ErResult<Vec<u32>, StartErr> { many(|_| false).er_collect_all(()) },
         ".er_collect_all(()) last fails" => |_| -> ErResult<Vec<u32>, StartErr> { many(|port| port == 255).er_collect_all(()) },
-        "er_all! all fail" => |_| -> ErResult<(), StartErr> { er_all!((), many(|_| true)) },
+        ".er_collect_all(()) all fail" => |_| -> ErResult<Vec<u32>, StartErr> { many(|_| true).er_collect_all(()) },
         ".er_add() in a loop" => |_| -> ErTree<StartErr> {
             many(|_| true).filter_map(Result::err).fold(er_new!(()), |tree, error| tree.er_add(error))
         },

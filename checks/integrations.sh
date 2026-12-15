@@ -4,8 +4,6 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 cargo fmt --manifest-path integrations/Cargo.toml --all --check
 cargo test --manifest-path integrations/Cargo.toml --workspace --exclude compile-tests
-cargo test --manifest-path integrations/Cargo.toml -p compile-tests --test compile accept -- --exact
-
 pinned_toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
 cargo +"$pinned_toolchain" test --manifest-path integrations/Cargo.toml -p compile-tests
 

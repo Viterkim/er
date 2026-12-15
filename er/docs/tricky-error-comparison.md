@@ -16,7 +16,7 @@ This is a made up `listen()` case to hit the pain points of different error libr
 
 [error-stack](#error-stack-080--thiserror-1)
 
-[Er](#er-0111-1)
+[Er](#er-0120-1)
 
 [thiserror, lazy style](#thiserror-lazy-style-2020-1)
 
@@ -26,7 +26,7 @@ This is a made up `listen()` case to hit the pain points of different error libr
 
 [rootcause](#rootcause-0130--thiserror-1)
 
-[exn](#exn-031--thiserror-1)
+[exn](#exn-040--thiserror-1)
 
 [Eros](#eros-080--thiserror-1)
 
@@ -52,7 +52,7 @@ Now we make the cases around what our caller cares about and keep the original e
 
 We get a typed current error with the old errors in a report. The lazy context callback can't see the failed error, so bind needs `map_err`. Lookup finds the error we gave it but not its real nested io source in that copied text frame.
 
-### Er (0.11.1)
+### Er (0.12.0)
 
 We get a typed top error with the stuff our caller cares about. `.er_with()` can read the failed error and keep it underneath. Everything below `.top` needs a search. And the old error can't also sit in a typed source field on the top variant, because the tree owns it.
 
@@ -72,9 +72,9 @@ The context callback can see the failed error, so bind is pretty nice here. To g
 
 We get a typed current error with the old error kept underneath. Reading `kind()` while adding context takes `map_err`. Finding an error inside another one takes some digging through reports and sources.
 
-### exn (0.3.1) (+ thiserror)
+### exn (0.4.0) (+ thiserror)
 
-Exn has a typed top error and a tree underneath. It keeps the old errors, but there's no built-in type search. Native sources get copied into frames as text, so searching those frames misses the actual io error. Reading `kind()` at bind needs `map_err`. I still think exn is very close to great, which is why i made Er.
+Exn has a typed top error and a tree underneath. It keeps the old errors, but 0.4.0 has no way to search them (the version after that lets you loop through the frames). Native sources get copied into frames as text, so searching those frames misses the actual io error. Reading `kind()` at bind needs `map_err`. I still think exn is very close to great, which is why i made Er.
 
 ### Eros (0.8.0) (+ thiserror)
 
@@ -396,7 +396,7 @@ fn main() {
 
 Error-stack needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Er (0.11.1)
+## Er (0.12.0)
 
 ```rust
 use er::*;
@@ -682,7 +682,7 @@ Similar to error-stack.
 
 Rootcause can do Rc/RefCell errors with Local, still needs Arc though.
 
-## exn (0.3.1) (+ thiserror)
+## exn (0.4.0) (+ thiserror)
 
 ```rust
 use exn::{Exn, ResultExt};
@@ -1082,7 +1082,13 @@ We search the reports for `DriverErr`. For the io error inside it, we ask each r
 
 ## exn
 
-Exn keeps `DriverErr` in a frame, but has no built in search. The [find_error people issues/request](https://github.com/fast/exn/issues/65) only searches frames. Exn [copies the io source's message into another frame as text](https://docs.rs/exn/0.3.1/exn/struct.Exn.html#method.new), so that search still wouldn't find the real `io::Error` inside `DriverErr`. The real one is still there, but we'd have to follow `source()` manually.
+Exn keeps `DriverErr` in a frame. 0.4.0 has no search, but the version after that gets an `.iter()` over the frames ([people asked for it](https://github.com/fast/exn/issues/65)), so then you can just do:
+
+```rust
+let original = error.frame().iter().find_map(|frame| frame.error().downcast_ref::<DriverErr>());
+```
+
+Exn [copies the io source's message into another frame as text](https://docs.rs/exn/0.4.0/exn/struct.Exn.html#method.new), so that search still wouldn't find the real `io::Error` inside `DriverErr`. The real one is still there, but we'd have to follow `source()` manually.
 
 ## Problemo
 

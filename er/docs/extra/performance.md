@@ -16,9 +16,9 @@ Every call fails and the error has a u32 in it. These times include dropping the
 SNAFU           0.7 ns     0 allocations
 thiserror       0.7 ns     0 allocations
 Er              1.0 ns     0 allocations
-Eros            9.4 ns     1 allocation
+Eros            9.5 ns     1 allocation
 Anyhow           13 ns     1 allocation
-Exn              16 ns     2 allocations
+Exn              19 ns     2 allocations
 rootcause        24 ns     3 allocations
 error-stack      25 ns     5 allocations
 ```
@@ -26,12 +26,12 @@ error-stack      25 ns     5 allocations
 ### One error around it
 
 ```text
-SNAFU           1.2 ns     0 allocations
 thiserror       1.2 ns     0 allocations
-Er              9.8 ns     2 allocations
+SNAFU           1.2 ns     0 allocations
+Er              9.6 ns     2 allocations
 Eros             28 ns     3 allocations
-Exn              33 ns     5 allocations
-Anyhow           38 ns     3 allocations
+Exn              34 ns     5 allocations
+Anyhow           39 ns     3 allocations
 error-stack      42 ns     9 allocations
 rootcause        65 ns     8 allocations
 ```
@@ -44,13 +44,13 @@ Eight functions add their own context above the original error and half the call
 
 ```text
 SNAFU           2.1 ns     0 allocations
-thiserror       2.1 ns     0 allocations
+thiserror       2.2 ns     0 allocations
 Er               39 ns     8 allocations
 Eros             43 ns     3 allocations
-Anyhow           57 ns     9 allocations
+Anyhow           58 ns     9 allocations
 Exn              75 ns    17 allocations
 error-stack      80 ns    28 allocations
-rootcause       169 ns    35 allocations
+rootcause       175 ns    35 allocations
 ```
 
 Er allocates one list of sub errors per layer. The empty errors themselves take up no space in their boxes.
@@ -64,37 +64,37 @@ SNAFU            15 ns     0 allocations
 thiserror        16 ns     0 allocations
 Er               45 ns    16 allocations
 Exn              92 ns    26 allocations
-Eros             98 ns    11 allocations
-error-stack     107 ns    37 allocations
-Anyhow          108 ns    17 allocations
-rootcause       282 ns    43 allocations
+Eros             99 ns    11 allocations
+error-stack     104 ns    37 allocations
+Anyhow          109 ns    17 allocations
+rootcause       287 ns    43 allocations
 ```
 
 ### A path
 
 ```text
-thiserror        57 ns     9 allocations
+thiserror        58 ns     9 allocations
 SNAFU            62 ns     9 allocations
-Er               73 ns    25 allocations
-Exn             119 ns    35 allocations
-Eros            165 ns    20 allocations
-error-stack     181 ns    46 allocations
-Anyhow          186 ns    26 allocations
+Er               74 ns    25 allocations
+Exn             120 ns    35 allocations
+Eros            170 ns    20 allocations
+error-stack     184 ns    46 allocations
+Anyhow          185 ns    26 allocations
 rootcause       328 ns    52 allocations
 ```
 
 ## Hundred errors
 
-One error with a hundred `Port(pub u32)` underneath. `er_new!` gets an iterator of known failures, `er_all!` gets Results to check. With thiserror and SNAFU we know they're all the same type so we can just use a `Vec<Port>`.
+One error with a hundred `Port(pub u32)` underneath. We give `er_new!` an iterator of known failures, and `er_all!` gets Results to check. With thiserror and SNAFU we know they're all the same type so we can just use a `Vec<Port>`.
 
 ```text
-thiserror Vec   7.7 ns     1 allocation
-SNAFU Vec       7.7 ns     1 allocation
-Er, er_new!    1315 ns   101 allocations
-Er, er_all!    1450 ns   107 allocations
-Exn            2214 ns   208 allocations
-rootcause      4111 ns   310 allocations
-error-stack    5238 ns   511 allocations
+thiserror Vec   7.5 ns     1 allocation
+SNAFU Vec       7.5 ns     1 allocation
+Er, er_new!    1277 ns   101 allocations
+Er, er_all!    1279 ns   101 allocations
+Exn            2177 ns   208 allocations
+rootcause      4022 ns   305 allocations
+error-stack    5203 ns   511 allocations
 ```
 
 ## Compile time
@@ -143,4 +143,4 @@ Error-stack only has a few small casts and pinned Future helpers.
 
 ## Versions
 
-Er 0.11.1, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.3.1, Eros 0.8.1, rootcause 0.13.0, error-stack 0.8.0.
+Er 0.12.0, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.4.0, Eros 0.8.1, rootcause 0.13.0, error-stack 0.8.0.

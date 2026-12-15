@@ -2,7 +2,7 @@
 
 A bunch of choices in Er look stupid at first, like returning a tuple `(MyError, String)`, no `Debug` or `Display` on trees, putting `.er()` everywhere, and making tiny error types for almost every function...
 
-However they all fit together and most of them exist because the obvious alternatives quietly suck or have very very bad behaviour when interacting with other areas. Many seemingly simple issues are quite tricky to find solutions for which fit everything else, and most things are because rusts Error trait is bad (yes), and blanket implementation issues in rust are basically the biggest obstacle all error handling crates in rust are coping with.
+However they all fit together and most of them exist because the obvious alternatives quietly suck or have very very bad behaviour when interacting with other areas. Many seemingly simple issues are quite tricky to find solutions for which fit everything else, and most things are because rust's Error trait is bad (yes), and blanket implementation issues in rust are basically the biggest obstacle all error handling crates in rust are coping with.
 
 ## No `Debug` or `Display` on `ErTree`
 

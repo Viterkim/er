@@ -40,7 +40,7 @@ pub fn save(device: &Rc<RefCell<Device>>) -> ErResult<(), SaveErr> {
 
 pub fn diagnostic(device: &Rc<RefCell<Device>>) -> ErResult<(), AppErr> {
     let result = save(device).map_err(SaveErrWrap::from);
-    let result = result.er_with::<BoundaryErr, _>(|err| err.device.clone());
+    let result = result.er_with::<BoundaryErr>(|err| err.device.clone());
     let result = result.map_err(BoundaryErrWrap::from);
 
     result.er_tree().er_with(|err| err.device.clone())
@@ -92,8 +92,8 @@ pub mod tests {
             er_all!(|_| &device, [save(&device), diagnostic(&device)]).unwrap_err();
 
         assert_eq!(tree.er_find_all::<DeviceErr>().count(), 2);
-        let tree: ErTree<AppErr> = tree
-            .er_with_tree::<AppErr, _>(|tree| tree.er_find::<DeviceErr>().unwrap().device.clone());
+        let tree: ErTree<AppErr> =
+            tree.er_with_tree::<AppErr>(|tree| tree.er_find::<DeviceErr>().unwrap().device.clone());
         let tree: ErTree<AppErr> = tree.er_with(|err| err.device.clone());
         let branch = tree.into_er_branch();
         assert!(branch.er_error().is::<AppErr>());
@@ -147,7 +147,7 @@ pub mod tests {
             let _: ErTree<AppErr> = make().er(|_| device);
             let _: ErTree<AppErr> = make().er_with(|_| device);
             let _ = make().into_er_branch();
-            let _: ErResult<(), AppErr> = er_all!(|_| device, [make(), Err::<(), _>(make())]);
+            let _: ErResult<_, AppErr> = er_all!(|_| device, [make(), Err::<(), _>(make())]);
             let _: ErResult<Vec<_>, AppErr> =
                 [Ok(7), Err(make())].into_iter().er_collect_all(|_| device);
             let _ = Err::<(), _>(make()).er_test();

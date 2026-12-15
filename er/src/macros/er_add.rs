@@ -1,4 +1,4 @@
-/// Like `er_all!`, but adds below the error or tree you already have.
+/// Add every failure below the error or tree you already have.
 /// Returns the tree, or the branch you passed, even if nothing failed.
 ///
 /// `let error = er_add!(error, [rollback(), cleanup()]);`
@@ -21,7 +21,7 @@ macro_rules! __er_add_tree {
         $tree
     }};
     ($tree:expr, [$($result:expr),* $(,)?] $(,)?) => {{
-        $crate::__er_all_results!($crate, [$($result),*]; $tree)
+        $crate::__er_add_results!($crate, [$($result),*], $tree)
     }};
     ($tree:expr, $results:expr $(,)?) => {{
         $crate::er_internal::ErNew($tree).__er_add_items(

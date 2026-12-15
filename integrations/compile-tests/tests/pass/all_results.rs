@@ -7,7 +7,7 @@ pub struct ConfigErr {
 }
 
 pub fn read(input: &str) -> renamed::ErResult<(u16, bool), ConfigErr> {
-    renamed::er_try!(|_| input, [input.parse::<u16>(), "true".parse::<bool>()])
+    renamed::er_all!(|_| input, [input.parse::<u16>(), "true".parse::<bool>()])
 }
 
 pub fn main() {
@@ -17,7 +17,7 @@ pub fn main() {
 
     let __er_value_0 = "bad";
     let __er_errors = "also bad";
-    let error: renamed::ErResult<_, ConfigErr> = renamed::er_try!(
+    let error: renamed::ErResult<_, ConfigErr> = renamed::er_all!(
         |_| __er_value_0,
         [__er_value_0.parse::<u16>(), __er_errors.parse::<bool>()],
     );

@@ -5,8 +5,8 @@ use crate::aggregate::ErAggregateItems;
 use crate::impls::result::{context, context_with, context_with_mut, context_with_tree};
 use crate::impls::saved::{ErSaveFailure, ReportText, append_saved_slices, save_on};
 use crate::internal::{
-    ErAllItem, ErInput, ErInputMut, ErReportError, ErTreeContext, ErValFields, ErWithFields,
-    ErWithMutFields, er_make_cold,
+    ErAllItem, ErForm, ErInput, ErInputMut, ErIntoError, ErReportError, ErTreeContext, ErValFields,
+    ErWithFields, ErWithMutFields, er_make_cold,
 };
 use crate::{ErBranch, ErFindAll, ErResult, ErSnapshot, ErTree, impls::tree::with_source};
 use crate::{ErMake, ErSaveInput, ErSaveRef, ErTest};
@@ -37,28 +37,31 @@ pub trait ErErrorContextExt<Mode, Input = ()>: ErInput<Input> + Sized {
 
 /// Build context using the old error.
 pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
-    /// Build the new top from this error. For an `(Error, String)` pair, the closure gets the error and the report is kept.
+    /// Build the new top from this error. For an `(Error, String)` pair you get the error in the closure and the report is kept.
     ///
     /// `er_bail!(device.er_with(|err| err.code));`
     #[inline]
     #[track_caller]
-    fn er_with<A, Mode>(self, fields: impl ErWithFields<Self::Error, A, Mode>) -> ErTree<A>
+    fn er_with<A>(
+        self,
+        fields: impl ErWithFields<Self::Error, Fields: ErIntoError<A, impl ErForm>>,
+    ) -> ErTree<A>
     where
         A: Error + 'static,
     {
         if needs_drop::<A>() {
             context_with(fields, self)
         } else {
-            with_source(fields.er_with_fields(self.er_error()), self)
+            with_source(fields(self.er_error()).er_into_error(), self)
         }
     }
 
     /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the error without cloning.
     #[inline]
     #[track_caller]
-    fn er_with_mut<A, Mode>(
+    fn er_with_mut<A>(
         mut self,
-        fields: impl ErWithMutFields<Self::Error, A, Mode>,
+        fields: impl ErWithMutFields<Self::Error, Fields: ErIntoError<A, impl ErForm>>,
     ) -> ErTree<A>
     where
         Self: ErInputMut<Input>,
@@ -67,7 +70,7 @@ pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
         if needs_drop::<A>() {
             context_with_mut(fields, self)
         } else {
-            let error = fields.er_with_mut_fields(self.er_input_error_mut());
+            let error = fields(self.er_input_error_mut()).er_into_error();
             with_source(error, self)
         }
     }
@@ -121,16 +124,20 @@ pub trait ErContextExt<Mode, Input = ()> {
     /// On Err or None, add your error on top and keep any original errors underneath.
     ///
     /// ```rust,ignore
-    /// result.er(())?; // Empty struct
-    /// result.er(path)?; // One field
-    /// result.er((machine, "connect"))?; // More fields
-    /// result.er(|_| (path, user.name()))?; // Compute fields on failure
-    /// result.er(|| EnumErr::variant_name(arg1))?; // Return the whole error
+    /// input.parse::<u16>().er(())?; // Empty struct
+    /// fs::read(path).er(path)?; // One field
+    /// connect(host, port).er((host, port))?; // More fields
+    /// upload(path).er(|()| (path, user.name()))?; // Compute fields on failure
+    /// fs::read(path).er(|| LoadErr::open(path))?; // Return the whole error
     /// ```
     ///
+    /// You can pass `Copy` values directly. A `&Path` fills a `PathBuf` or an `Option<PathBuf>` and only converts on failure.
+    /// For owned values or lookups you can use a closure.
+    ///
     /// Don't name the error type, `?` and your return type already pick it.
-    /// Pass `Copy` values directly (they only convert on failure, so `&Path` fills a `PathBuf`).
-    /// For values that aren't `Copy` or lookups, use a closure: `.er(|_| (a, b))`.
+    /// Inside an `er_all!` list each item can have its own error type, so you can name it there with `.er::<ReadFileErr>(path)`.
+    ///
+    /// A `Box<dyn Error>` that isn't both `Send` and `Sync` is kept as text (`er-unsync` keeps the box), so `.er_find()` can't find what was in it.
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<Self::Ok, A>
     where
@@ -177,14 +184,17 @@ pub trait ErResultExt<Input = ()> {
     type Ok;
     type Err;
 
-    /// Build the new top from the old error. On an ErResult, the closure gets its typed top.
-    /// For an `(Error, String)` pair, the closure gets the error and Er saves the report.
+    /// Build the new top from the old error. On an ErResult you get its typed top in the closure.
+    /// For an `(Error, String)` pair you get the error in the closure and Er saves the report.
     /// Return fields or the finished error.
     #[inline]
     #[track_caller]
-    fn er_with<A, Mode>(
+    fn er_with<A>(
         self,
-        fields: impl ErWithFields<<Self::Err as ErInput<Input>>::Error, A, Mode>,
+        fields: impl ErWithFields<
+            <Self::Err as ErInput<Input>>::Error,
+            Fields: ErIntoError<A, impl ErForm>,
+        >,
     ) -> ErResult<Self::Ok, A>
     where
         Self: Sized,
@@ -194,7 +204,7 @@ pub trait ErResultExt<Input = ()> {
         match self.er_result_input() {
             Ok(value) => Ok(value),
             Err(source) if !needs_drop::<A>() => {
-                let error = fields.er_with_fields(source.er_input_error());
+                let error = fields(source.er_input_error()).er_into_error();
                 Err(with_source(error, source))
             }
             Err(source) => Err(context_with(fields, source)),
@@ -204,9 +214,12 @@ pub trait ErResultExt<Input = ()> {
     /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the old error without cloning.
     #[inline]
     #[track_caller]
-    fn er_with_mut<A, Mode>(
+    fn er_with_mut<A>(
         self,
-        fields: impl ErWithMutFields<<Self::Err as IntoErBranch<Input>>::Error, A, Mode>,
+        fields: impl ErWithMutFields<
+            <Self::Err as IntoErBranch<Input>>::Error,
+            Fields: ErIntoError<A, impl ErForm>,
+        >,
     ) -> ErResult<Self::Ok, A>
     where
         Self: Sized,
@@ -216,19 +229,19 @@ pub trait ErResultExt<Input = ()> {
         match self.er_result_input() {
             Ok(value) => Ok(value),
             Err(mut source) if !needs_drop::<A>() => {
-                let error = fields.er_with_mut_fields(source.er_input_error_mut());
+                let error = fields(source.er_input_error_mut()).er_into_error();
                 Err(with_source(error, source))
             }
             Err(source) => Err(context_with_mut(fields, source)),
         }
     }
 
-    /// Like `.er_with()`, but the closure gets the tree on an ErResult.
+    /// Like `.er_with()`, but you get the tree in the closure on an ErResult.
     #[inline]
     #[track_caller]
-    fn er_with_tree<A, Mode>(
+    fn er_with_tree<A>(
         self,
-        fields: impl ErWithFields<Self::Err, A, Mode>,
+        fields: impl ErWithFields<Self::Err, Fields: ErIntoError<A, impl ErForm>>,
     ) -> ErResult<Self::Ok, A>
     where
         Self: Sized,
@@ -238,7 +251,7 @@ pub trait ErResultExt<Input = ()> {
         match self.er_result_input() {
             Ok(value) => Ok(value),
             Err(source) if !needs_drop::<A>() => {
-                let error = fields.er_with_fields(&source);
+                let error = fields(&source).er_into_error();
                 Err(with_source(error, source))
             }
             Err(source) => Err(context_with_tree(fields, source)),
@@ -293,7 +306,6 @@ pub trait ErValueExt {
     where
         Self: Sized,
         Self::Err: fmt::Display, // Keeps trees out, they have no Display
-        E: Error + 'static,
     {
         match self.er_value_input() {
             Ok(value) => Ok(value),
@@ -311,14 +323,17 @@ pub trait ErValueExt {
     /// ```
     #[inline]
     #[track_caller]
-    fn er_val<A, Mode>(self, fields: impl ErValFields<Self::Err, A, Mode>) -> ErResult<Self::Ok, A>
+    fn er_val<A>(
+        self,
+        fields: impl ErValFields<Self::Err, Fields: ErIntoError<A, impl ErForm>>,
+    ) -> ErResult<Self::Ok, A>
     where
         Self: Sized,
         A: Error + 'static,
     {
         match self.er_value_input() {
             Ok(value) => Ok(value),
-            Err(value) => Err(ErTree::from_top(fields.er_val_fields(value))),
+            Err(value) => Err(ErTree::from_top(fields(value).er_into_error())),
         }
     }
 
@@ -332,16 +347,16 @@ pub trait ErIteratorExt<Mode, Input = ()>: Sized {
 
     /// Stop at the first error.
     #[track_caller]
-    fn er_collect<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
+    fn er_collect_until_err<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
-        C: FromIterator<Self::Ok>, // Got `!`? Try `let x: Vec<_> = ...`
+        C: FromIterator<Self::Ok>, // Got `!`? Put `let _: Vec<_> =` in front
         A: Error + 'static;
 
     /// Go through the whole iterator and keep every error, dropping the oks if anything fails.
     #[track_caller]
     fn er_collect_all<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
-        C: FromIterator<Self::Ok>, // Got `!`? Try `let x: Vec<_> = ...`
+        C: FromIterator<Self::Ok>, // Got `!`? Put `let _: Vec<_> =` in front
         A: Error + 'static;
 }
 
@@ -495,9 +510,9 @@ pub trait ErShareReportExt<Input = ()> {
 pub trait ErSharedTreeRefExt<E, Input = ()> {
     /// Build a new top from the whole shared tree and keep that tree as its cause.
     #[track_caller]
-    fn er_with_tree<A, Mode>(
+    fn er_with_tree<A>(
         self,
-        fields: impl ErWithFields<ErSharedTree<E>, A, Mode>,
+        fields: impl ErWithFields<ErSharedTree<E>, Fields: ErIntoError<A, impl ErForm>>,
     ) -> ErTree<A>
     where
         A: Error + 'static;
@@ -652,13 +667,12 @@ pub trait IntoErTree {
 
     /// Build the new top from fields taken from the old top.
     #[track_caller]
-    fn er_with<A, Mode>(
+    fn er_with<A>(
         self,
-        fields: impl ErWithFields<Self::Error, A, <ErTree<Self::Error> as ErTreeContext<Mode>>::Fields>,
+        fields: impl ErWithFields<Self::Error, Fields: ErTreeContext<Self::Error, A, impl Sized>>,
     ) -> ErTree<A>
     where
         Self: Sized,
-        ErTree<Self::Error>: ErTreeContext<Mode>,
         A: Error + 'static,
     {
         self.into_er_tree().er_with(fields)
@@ -666,35 +680,28 @@ pub trait IntoErTree {
 
     /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the old top.
     #[track_caller]
-    fn er_with_mut<A, Mode>(
+    fn er_with_mut<A>(
         self,
-        fields: impl ErWithMutFields<
-            Self::Error,
-            A,
-            <ErTree<Self::Error> as ErTreeContext<Mode>>::Fields,
-        >,
+        fields: impl ErWithMutFields<Self::Error, Fields: ErTreeContext<Self::Error, A, impl Sized>>,
     ) -> ErTree<A>
     where
         Self: Sized,
-        ErTree<Self::Error>: ErTreeContext<Mode>,
         A: Error + 'static,
     {
         self.into_er_tree().er_with_mut(fields)
     }
 
-    /// Like `.er_with()`, but the closure gets the whole tree.
+    /// Like `.er_with()`, but you get the whole tree in the closure.
     #[track_caller]
-    fn er_with_tree<A, Mode>(
+    fn er_with_tree<A>(
         self,
         fields: impl ErWithFields<
             ErTree<Self::Error>,
-            A,
-            <ErTree<Self::Error> as ErTreeContext<Mode>>::Fields,
+            Fields: ErTreeContext<Self::Error, A, impl Sized>,
         >,
     ) -> ErTree<A>
     where
         Self: Sized,
-        ErTree<Self::Error>: ErTreeContext<Mode>,
         A: Error + 'static,
     {
         self.into_er_tree().er_with_tree(fields)

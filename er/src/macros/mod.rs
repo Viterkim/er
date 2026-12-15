@@ -3,4 +3,4 @@ pub mod er_all;
 pub mod er_assert_err;
 pub mod er_bail;
 pub mod er_new;
-pub mod er_try;
+pub mod er_until_ok;

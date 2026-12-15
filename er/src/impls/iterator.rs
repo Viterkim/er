@@ -70,7 +70,7 @@ where
     type Ok = T;
 
     #[track_caller]
-    fn er_collect<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
+    fn er_collect_until_err<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
         C: FromIterator<T>,
         A: Error + 'static,

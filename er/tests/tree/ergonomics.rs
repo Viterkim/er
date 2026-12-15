@@ -142,7 +142,7 @@ pub fn borrowed_factory_fields() {
     })();
     assert_eq!(result.unwrap_err().top.0, "katte");
 
-    let result: ErResult<_, NameErr> = er_try!(
+    let result: ErResult<_, NameErr> = er_all!(
         |_| {
             name.push('n');
             name.as_str()
@@ -203,13 +203,13 @@ pub fn er_val() -> ErTest {
     assert_eq!(error.er_find_all::<PresetErr>().count(), 2);
 
     let error = Err::<(), _>(String::from("foreign"))
-        .er_val::<std::io::Error, _>(std::io::Error::other)
+        .er_val::<std::io::Error>(std::io::Error::other)
         .unwrap_err();
     assert_eq!(error.top.to_string(), "foreign");
 
     let tree = ErTree::new(SubErr(8), [std::fmt::Error]);
     let error = Err::<(), _>(tree)
-        .er_val::<SubErr, _>(|tree| tree.top.0)
+        .er_val::<SubErr>(|tree| tree.top.0)
         .unwrap_err();
     assert!(error.sub.is_empty());
 
@@ -276,7 +276,7 @@ pub fn local_roots() {
     let _ = ErTree::new(local_error(), [SubErr(3)]);
 
     let result: Result<(), SubErr> = Err(SubErr(5));
-    let _: ErResult<(), LocalErr> = er_all!(local_error, [result]);
+    let _: ErResult<_, LocalErr> = er_all!(local_error, [result]);
 }
 
 #[derive(Er)]
@@ -318,10 +318,10 @@ pub fn er_with() {
     assert_eq!(error.top.0, 1);
     assert_eq!(error.er_find::<SubErr>().unwrap().0, 1);
 
-    let _ = SubErr(2).er_with::<ParentErr, _>(|err| err.0);
-    let error = ErTree::from(SubErr(3)).er_with::<ParentErr, _>(|err| err.0);
+    let _ = SubErr(2).er_with::<ParentErr>(|err| err.0);
+    let error = ErTree::from(SubErr(3)).er_with::<ParentErr>(|err| err.0);
     let error = Err::<(), _>(error)
-        .er_with::<ParentErr, _>(|err| err.0 + 1)
+        .er_with::<ParentErr>(|err| err.0 + 1)
         .unwrap_err();
     assert_eq!(error.er_find_all::<ParentErr>().count(), 2);
 
@@ -400,7 +400,7 @@ pub fn er_with_tree() {
     assert_eq!(tree.top.0, 10);
 
     let tree = Err::<(), _>(tree)
-        .er_with_tree::<ParentErr, _>(|tree| tree.er_find::<SubErr>().unwrap().0)
+        .er_with_tree::<ParentErr>(|tree| tree.er_find::<SubErr>().unwrap().0)
         .unwrap_err();
     assert_eq!(tree.er_find_all::<ParentErr>().count(), 3);
 }
@@ -534,7 +534,7 @@ pub fn panic_field() {
 
     let from_str: Result<(), Box<dyn std::any::Any + Send>> = Err(Box::new("boom"));
     let error = from_str
-        .er_val::<WorkerErr, _>(|panic| ("reader", panic))
+        .er_val::<WorkerErr>(|panic| ("reader", panic))
         .unwrap_err();
     assert_eq!(error.top.panic.message.as_deref(), Some("boom"));
     assert_eq!(error.top.panic.to_string(), "Panic(\"boom\")");
@@ -701,14 +701,14 @@ fn poison_releases_the_lock_before_context() {
         match step {
             1 => Some(Ok(Reacquire(mutex_ref))),
             2 => Some(mutex_ref.lock().map(|_| Reacquire(mutex_ref))),
-            // Never polled by er_collect, so `held` only drops when `remaining` is dropped.
+            // Never polled by er_collect_until_err, so `held` only drops when `remaining` is dropped.
             _ => {
                 drop(held.take());
                 None
             }
         }
     })
-    .er_collect::<Vec<_>, _>(|| {
+    .er_collect_until_err::<Vec<_>, _>(|| {
         assert!(matches!(mutex.try_lock(), Err(TryLockError::Poisoned(_))));
         assert!(other.try_lock().is_ok());
         AppErr
@@ -730,7 +730,7 @@ fn poison_releases_the_lock_before_context() {
         mutex.lock().map(|_| (1u8, Reacquire(&mutex))),
     ]
     .into_iter()
-    .er_collect::<std::collections::BTreeMap<_, _>, _>(context)
+    .er_collect_until_err::<std::collections::BTreeMap<_, _>, _>(context)
     .unwrap_err();
 }
 

@@ -4,9 +4,9 @@ use crate::{
     ErNew, ErNewFields, ErNewPass, ErReadyTree, ErReportError, ErTree, IntoErTree,
 };
 use crate::{
-    ErBuildFrom, ErDefaults, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErFromFields, ErMake,
-    ErOptionField, ErReady, ErSomeValue, ErValFields, ErValueForm, ErVia, ErWhole, ErWholeOption,
-    ErWithFields, ErWithMutFields,
+    ErBuildFrom, ErDefaults, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErFromFields,
+    ErIntoError, ErMake, ErOptionField, ErReady, ErSomeValue, ErValFields, ErValueForm, ErVia,
+    ErWhole, ErWholeOption, ErWithFields, ErWithMutFields,
 };
 
 #[cfg(feature = "macros")]
@@ -238,6 +238,7 @@ impl<T> ErOptionField<T, ErWholeOption> for Option<T> {
     }
 }
 
+#[diagnostic::do_not_recommend]
 impl<A, P, Form: ErValueForm> ErBuildFrom<P, Form> for A
 where
     A: ErFromFields<P, Form>,
@@ -255,84 +256,94 @@ impl<A> ErBuildFrom<A, ErWhole> for A {
     }
 }
 
-impl<A: Error, F: FnOnce() -> A> ErMake<A, ErReady> for F {
-    const COLD: bool = needs_drop::<A>();
+// Only here for the compile error, otherwise rustc lists every error in your crate that takes fields.
+#[diagnostic::on_unimplemented(
+    message = "return your error's fields in order",
+    label = "like `(path, 85)` or `MyErr::new(path, 85)`"
+)]
+trait FieldHint<A, Form> {}
+
+#[diagnostic::do_not_recommend]
+impl<A, P, Form> FieldHint<A, Form> for ErFieldInput<P> where Self: ErFieldsFor<A, Form> {}
+#[diagnostic::do_not_recommend]
+impl<A, Mode> FieldHint<A, Mode> for () {}
+
+impl<A, P, Form: ErForm> ErIntoError<A, Form> for P
+where
+    A: ErBuildFrom<P, Form>,
+    ErFieldInput<P>: FieldHint<A, Form>,
+{
     #[inline]
     #[track_caller]
-    fn er_make(self) -> A {
-        self()
+    fn er_into_error(self) -> A {
+        A::er_build_from(self)
     }
 }
 
-impl<A, P, F, Form: ErForm> ErMake<A, Form> for F
-where
-    F: FnOnce(()) -> P,
-    ErFieldInput<P>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<P, Form>,
-{
-    const COLD: bool = needs_drop::<A>();
+// With the field lookup directly on `.er()`, rustc gives up on `.er(|()| fields)` before it has seen your return type.
+trait MakeInput<A, Mode> {
+    type Hint;
+
+    #[track_caller]
+    fn make(self) -> A;
+}
+impl<A: Error, F: FnOnce() -> A> MakeInput<A, ErReady> for F {
+    type Hint = ();
 
     #[inline]
     #[track_caller]
-    fn er_make(self) -> A {
+    fn make(self) -> A {
+        self()
+    }
+}
+impl<A, P, F: FnOnce(()) -> P, Form: ErForm> MakeInput<A, Form> for F
+where
+    A: ErBuildFrom<P, Form>,
+{
+    type Hint = ErFieldInput<P>;
+
+    #[inline]
+    #[track_caller]
+    fn make(self) -> A {
         A::er_build_from(self(()))
     }
 }
 
 // Point mismatches at ErMake instead of a missing Copy inside a tuple.
 #[diagnostic::do_not_recommend]
-impl<A, P: Copy + fmt::Debug, Form: ErValueForm> ErMake<A, (Form,)> for P
+impl<A, P: Copy + fmt::Debug, Form: ErValueForm> MakeInput<A, (Form,)> for P
 where
     A: ErFromFields<P, Form>,
+{
+    type Hint = ();
+
+    #[inline]
+    #[track_caller]
+    fn make(self) -> A {
+        A::er_from_fields(self)
+    }
+}
+
+impl<A, F, Mode> ErMake<A, Mode> for F
+where
+    F: MakeInput<A, Mode>,
+    F::Hint: FieldHint<A, Mode>,
 {
     const COLD: bool = needs_drop::<A>();
 
     #[inline]
     #[track_caller]
     fn er_make(self) -> A {
-        A::er_from_fields(self)
+        self.make()
     }
 }
 
-impl<E: ?Sized, A, Input, F, Form: ErForm> ErWithFields<E, A, Form> for F
-where
-    F: FnOnce(&E) -> Input,
-    ErFieldInput<Input>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<Input, Form>,
-{
-    type Input = Input;
-
-    #[inline]
-    #[track_caller]
-    fn er_with_fields(self, error: &E) -> A {
-        A::er_build_from(self(error))
-    }
+impl<E: ?Sized, Fields, F: FnOnce(&E) -> Fields> ErWithFields<E> for F {
+    type Fields = Fields;
 }
-impl<E: ?Sized, A, Input, F, Form: ErForm> ErWithMutFields<E, A, Form> for F
-where
-    F: FnOnce(&mut E) -> Input,
-    ErFieldInput<Input>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<Input, Form>,
-{
-    type Input = Input;
-
-    #[inline]
-    #[track_caller]
-    fn er_with_mut_fields(self, error: &mut E) -> A {
-        A::er_build_from(self(error))
-    }
+impl<E: ?Sized, Fields, F: FnOnce(&mut E) -> Fields> ErWithMutFields<E> for F {
+    type Fields = Fields;
 }
-impl<E, A, Input, F, Form: ErForm> ErValFields<E, A, Form> for F
-where
-    F: FnOnce(E) -> Input,
-    ErFieldInput<Input>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<Input, Form>,
-{
-    type Input = Input;
-
-    #[inline]
-    #[track_caller]
-    fn er_val_fields(self, value: E) -> A {
-        A::er_build_from(self(value))
-    }
+impl<E, Fields, F: FnOnce(E) -> Fields> ErValFields<E> for F {
+    type Fields = Fields;
 }

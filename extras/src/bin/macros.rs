@@ -7,24 +7,19 @@ use std::{
 
 type Source = fn(Library) -> String;
 
-const CALLS: [(&str, &str); 6] = [
+const CALLS: [(&str, &str); 4] = [
     ("er_bail!(85)", "er::er_bail!(85)"),
     (
         "er_bail!(85, cause)",
         "er::er_bail!(85, read(1).unwrap_err())",
     ),
-    ("er_all!, 2 results", "er::er_all!(85, [read(1), read(2)])"),
+    (
+        "er_all!, 2 results",
+        "er::er_all!(85, [read(1), read(2)]).map(|_| ())",
+    ),
     (
         "er_all!, 4 results",
-        "er::er_all!(85, [read(1), read(2), read(3), read(4)])",
-    ),
-    (
-        "er_try!, 2 results",
-        "er::er_try!(85, [read(1), read(2)]).map(|_| ())",
-    ),
-    (
-        "er_try!, 4 results",
-        "er::er_try!(85, [read(1), read(2), read(3), read(4)]).map(|_| ())",
+        "er::er_all!(85, [read(1), read(2), read(3), read(4)]).map(|_| ())",
     ),
 ];
 

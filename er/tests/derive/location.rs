@@ -81,30 +81,19 @@ fn helpers() {
 
     fn all(line: &Cell<u32>) -> ErResult<(), Located> {
         line.set(line!() + 1);
-        er_all!(|_| "all", [Err::<(), _>(fmt::Error)])
-    }
-
-    fn iterator(line: &Cell<u32>) -> ErResult<(), Located> {
-        line.set(line!() + 1);
-        er_all!(|_| "iterator", [Err::<(), _>(fmt::Error)].into_iter())
+        er_all!(|_| "all", [Err::<(), _>(fmt::Error)]).map(|_| ())
     }
 
     fn collect(line: &Cell<u32>) -> ErResult<(), Located> {
         let input = [Err::<(), _>(fmt::Error)].into_iter();
         line.set(line!() + 1);
-        input.er_collect::<Vec<_>, _>(|_| "collect").map(|_| ())
+        input.er_collect_until_err(|_| "collect")
     }
 
     fn collect_all(line: &Cell<u32>) -> ErResult<(), Located> {
         let input = [Err::<(), _>(fmt::Error)].into_iter();
         line.set(line!() + 1);
         input.er_collect_all::<Vec<_>, _>(|_| "all").map(|_| ())
-    }
-
-    fn values(line: &Cell<u32>) -> ErResult<(), Located> {
-        line.set(line!() + 1);
-        er_try!(|_| "try", [Err::<(), _>(fmt::Error)])?;
-        Ok(())
     }
 
     fn bail(line: &Cell<u32>) -> ErResult<(), Located> {
@@ -119,10 +108,8 @@ fn helpers() {
         borrowed,
         borrowed_tree,
         all,
-        iterator,
         collect,
         collect_all,
-        values,
         bail,
     ] {
         let err = make(&line).unwrap_err();

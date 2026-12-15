@@ -75,7 +75,9 @@ pub fn startup() -> ErResult<(), StartupErr> {
             ),
             read_config("ComputerKatten", "ComputerKatten_token", "85", None),
         ],
-    )
+    )?;
+
+    Ok(())
 }
 
 #[derive(Er)]

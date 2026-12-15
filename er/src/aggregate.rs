@@ -3,18 +3,21 @@ use crate::impls::branch;
 use crate::internal::{ErAggregateItem, ErAllResult};
 use crate::{ErAllItem, ErBranch, ErInput, ErSub, ErTree};
 #[cfg(feature = "macros")]
-use crate::{ErBuildFrom, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErMake, ErReady};
+use crate::{
+    ErBuildFrom, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErMake, ErReady, ErReportError,
+    ErResult, ErSnapshot,
+};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet, BinaryHeap, LinkedList, VecDeque},
     vec::Vec,
 };
+#[cfg(feature = "macros")]
+use core::{borrow::Borrow, fmt, mem};
 use core::{
     error::Error,
     iter::{Once, once},
 };
-#[cfg(feature = "macros")]
-use core::{fmt, mem};
 
 // Batch macros evaluate the whole top expression on failure, so even an owned field is lazy.
 #[cfg(feature = "macros")]
@@ -57,6 +60,8 @@ impl<A, F: FnOnce(()) -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErFields, 
 #[diagnostic::on_unimplemented(
     message = "use errors, Results, an iterator or a Vec here, not `{Self}`",
     label = "for fields, use `er_bail!((path, line))` or `er_new!((path, line))`",
+    note = "if this is a `result.err()`, pass the whole `result`. With `.er(..)` on it you lose the error",
+    note = "any other `Option` needs an error for `None`, like `find_user(id).er::<UserErr>(id)`",
     note = "use `.into_iter()` for other collections",
     note = "data like an `ErPanic` should be a field on your error, `.er_val(|panic| (name, panic))`"
 )]
@@ -135,7 +140,6 @@ macro_rules! collections {
 
 // A blanket IntoIterator impl would make a bare Result feed us its Ok value.
 collections!(
-    (T) Option<T>,
     (T, const N: usize) [T; N],
     (T) Box<[T]>,
     (T) Vec<T>,
@@ -223,40 +227,86 @@ pub fn push_result<T, E: ErInput<I>, I>(
     }
 }
 
-/// `er_all!` with a Vec or an iterator.
+/// `er_until_ok!` with a Vec or an iterator.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 #[track_caller]
-pub fn gather_items<I, Tag, Mode>(tag: Tag, results: I) -> Vec<ErSub>
+pub fn gather_until_ok<I, Tag, Mode, T, E>(tag: Tag, items: I) -> (Option<Tag::Ok>, Vec<ErSub>)
+where
+    I: Iterator<Item: Borrow<Result<T, E>>>, // A list of errors can never have an Ok in it
+    Tag: ErAggregateItem<I::Item, Mode> + Copy,
+{
+    let mut branches = Vec::new();
+
+    for item in items {
+        match tag.item(item) {
+            Ok(value) => return (Some(value), branches),
+            // A normal push leaves room for the next failure too, `push_branch` only makes room for one.
+            Err(branch) => branches.push(ErSub::Branch(branch)),
+        }
+    }
+
+    (None, branches)
+}
+
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+pub fn until_ok<T, A: ErReportError<Input>, Input>(
+    found: Option<T>,
+    tree: ErTree<A>,
+) -> ErResult<(T, Option<ErSnapshot>), A> {
+    match found {
+        Some(value) => Ok((value, Some(tree.er_snapshot()))),
+        None => Err(tree),
+    }
+}
+
+#[cfg(feature = "macros")]
+fn with_hint<T>(count: usize) -> Vec<T> {
+    // A million results can still have just one error in them, so don't ask for all of it.
+    let limit = 16 * 1024 / mem::size_of::<T>().max(1);
+    Vec::with_capacity(count.min(limit))
+}
+
+/// `er_all!` with a Vec or an iterator.
+// Twice as fast for a couple of items when it's inlined.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+#[track_caller]
+#[inline(always)]
+pub fn gather_values<I, Tag, Mode>(tag: Tag, items: I) -> (Vec<Tag::Ok>, Vec<ErSub>)
 where
     I: Iterator,
     Tag: ErAggregateItem<I::Item, Mode> + Copy,
 {
-    let mut results = results;
-    let mut branches = if Tag::ALWAYS_ERROR {
-        Vec::with_capacity(results.size_hint().0)
-    } else {
-        // A loop and not `find_map`, a closure would cut off `#[track_caller]` for the first failure only.
-        let first = loop {
-            match results.next() {
-                Some(item) => {
-                    if let Err(branch) = tag.item(item) {
-                        break branch;
-                    }
-                }
-                None => return Vec::new(),
-            }
-        };
-        alloc::vec![ErSub::Branch(first)]
-    };
+    let mut values = Vec::new();
+    let mut branches = Vec::new();
+    let mut hint = items.size_hint().0;
 
-    for result in results {
-        if let Err(branch) = tag.item(result) {
-            push_branch(&mut branches, branch);
+    // A loop and not `map`, a closure would cut off `#[track_caller]`.
+    for item in items {
+        // Make room once, for whatever comes first.
+        let count = mem::take(&mut hint);
+
+        match tag.item(item) {
+            Ok(value) => {
+                if count != 0 {
+                    values = with_hint(count);
+                }
+
+                values.push(value);
+            }
+            Err(branch) => {
+                if count != 0 {
+                    branches = with_hint(count);
+                }
+
+                push_branch(&mut branches, branch);
+            }
         }
     }
 
-    branches
+    (values, branches)
 }
 
 // Inlined on purpose, the branch goes straight into the Vec.
@@ -354,8 +404,11 @@ pub fn append<R: ErAllItem<Mode>, Mode, Kind>(
 ) {
     let results = results.er_items();
     if R::ALWAYS_ERROR {
-        // Even reserving 1 is faster for `er_bail!(top, cause)`.
-        reserve_branches_count(branches, results.size_hint().0);
+        // Even reserving 1 is faster for `er_bail!(top, cause)`, but not in an `.er_add()` loop that still has room.
+        let count = results.size_hint().0;
+        if count > branches.capacity() - branches.len() {
+            reserve_branches_count(branches, count);
+        }
     }
 
     for result in results {
@@ -368,14 +421,14 @@ pub fn append<R: ErAllItem<Mode>, Mode, Kind>(
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 #[track_caller]
-pub fn try_all_1<A>(result: Result<A, ErBranch>) -> Result<(A,), Vec<ErSub>> {
+pub fn all_results_1<A>(result: Result<A, ErBranch>) -> Result<(A,), Vec<ErSub>> {
     match result {
         Ok(value) => Ok((value,)),
         Err(branch) => Err(alloc::vec![ErSub::Branch(branch)]),
     }
 }
 
-macro_rules! try_values {
+macro_rules! all_values {
     ($($name:ident: $($value:ident $result:ident),+;)+) => {$(
         #[cfg(feature = "macros")]
         #[doc(hidden)]
@@ -389,13 +442,13 @@ macro_rules! try_values {
     )+};
 }
 
-try_values! {
-    try_values_2: A a, B b;
-    try_values_3: A a, B b, C c;
-    try_values_4: A a, B b, C c, D d;
+all_values! {
+    all_values_2: A a, B b;
+    all_values_3: A a, B b, C c;
+    all_values_4: A a, B b, C c, D d;
 }
 
-macro_rules! try_all {
+macro_rules! all_results {
     ($($name:ident: $($value:ident $result:ident),+;)+) => {$(
         #[cfg(feature = "macros")]
         #[doc(hidden)]
@@ -413,16 +466,13 @@ macro_rules! try_all {
     )+};
 }
 
-try_all! {
-    try_all_2: A a, B b;
-    try_all_3: A a, B b, C c;
-    try_all_4: A a, B b, C c, D d;
-    try_all_5: A a, B b, C c, D d, E e;
-    try_all_6: A a, B b, C c, D d, E e, F f;
-    try_all_7: A a, B b, C c, D d, E e, F f, G g;
-    try_all_8: A a, B b, C c, D d, E e, F f, G g, H h;
-    try_all_9: A a, B b, C c, D d, E e, F f, G g, H h, I i;
-    try_all_10: A a, B b, C c, D d, E e, F f, G g, H h, I i, J j;
-    try_all_11: A a, B b, C c, D d, E e, F f, G g, H h, I i, J j, K k;
-    try_all_12: A a, B b, C c, D d, E e, F f, G g, H h, I i, J j, K k, L l;
+all_results! {
+    all_results_5: A a, B b, C c, D d, E e;
+    all_results_6: A a, B b, C c, D d, E e, F f;
+    all_results_7: A a, B b, C c, D d, E e, F f, G g;
+    all_results_8: A a, B b, C c, D d, E e, F f, G g, H h;
+    all_results_9: A a, B b, C c, D d, E e, F f, G g, H h, I i;
+    all_results_10: A a, B b, C c, D d, E e, F f, G g, H h, I i, J j;
+    all_results_11: A a, B b, C c, D d, E e, F f, G g, H h, I i, J j, K k;
+    all_results_12: A a, B b, C c, D d, E e, F f, G g, H h, I i, J j, K k, L l;
 }
