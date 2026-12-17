@@ -52,7 +52,7 @@ pub struct InternalSnapshotReportRef<'a> {
 #[diagnostic::on_unimplemented(
     message = "use your error's fields in order, in a closure if one isn't `Copy`",
     label = "like `.er(|()| (path, user.name()))` or `.er(|| MyErr::new(path, 85))`",
-    note = "for an enum you can use the variant's lowercase function, like `.er(MyErr::not_found)` or `.er(|| MyErr::bad_port(85))`",
+    note = "an empty struct is just `.er(())`, and for an enum you can use the variant's lowercase function, like `.er(MyErr::not_found)` or `.er(|| MyErr::bad_port(85))`",
     note = "you can skip the closure for `Copy + Debug` values that convert to the field types",
     note = "use `.er_save(title, report)` on the Result or tree, not inside the closure"
 )]

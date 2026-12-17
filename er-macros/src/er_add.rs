@@ -1,7 +1,7 @@
 use crate::names::{macro_bindings, shield_bindings};
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
-use syn::{Path, Token, parse::Parse, parse::ParseStream};
+use syn::{LitStr, Path, Token, parse::Parse, parse::ParseStream};
 
 // Reserving up front only pays off in short lists.
 pub fn short_list(count: usize) -> bool {
@@ -21,6 +21,13 @@ impl Parse for Input {
         let content;
         syn::bracketed!(content in input);
         let results = content.parse_terminated(TokenTree::parse, Token![,])?;
+        for result in &results {
+            refuse_format(
+                &split_attributes(result).1,
+                "this doesn't format (report would just say `{..}`). You should use the error as an arg like `er_bail!(SaveErr, error)`",
+            )?;
+        }
+
         input.parse::<Token![,]>()?;
 
         Ok(Self {
@@ -120,6 +127,30 @@ pub fn expand(
         #add;
         #name
     }}
+}
+
+/// Text with a `{name}` in it compiles as a sub error, and then whatever was in `name` is gone.
+pub fn refuse_format(item: &TokenTree, message: &str) -> syn::Result<()> {
+    let tokens = match item {
+        TokenTree::Group(group) if group.delimiter() == Delimiter::None => group.stream(),
+        _ => item.clone().into(),
+    };
+
+    match syn::parse2::<LitStr>(tokens) {
+        Ok(text) if has_placeholder(&text.value()) => Err(syn::Error::new(text.span(), message)),
+        Ok(_) | Err(_) => Ok(()),
+    }
+}
+
+fn has_placeholder(text: &str) -> bool {
+    text.replace("{{", "").split('{').skip(1).any(|rest| {
+        rest.split_once('}').is_some_and(|(inside, _)| {
+            let name = inside.split(':').next().unwrap_or_default();
+            // The `{3}` in a regex is fine
+            !name.starts_with(|c: char| c.is_ascii_digit())
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        })
+    })
 }
 
 pub fn split_attributes(result: &TokenTree) -> (TokenStream, TokenTree) {

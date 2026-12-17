@@ -143,4 +143,4 @@ Error-stack only has a few small casts and pinned Future helpers.
 
 ## Versions
 
-Er 0.12.0, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.4.0, Eros 0.8.1, rootcause 0.13.0, error-stack 0.8.0.
+Er 0.12.1, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.4.0, Eros 0.8.1, rootcause 0.13.0, error-stack 0.8.0.

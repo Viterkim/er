@@ -15,6 +15,7 @@ macro_rules! er_bail {
         $crate::er_bail!($crate::er_internal::factory(|()| $error)(()))
     };
     ($error:expr $(,)?) => {{
+        $crate::__er_refuse_format!($error);
         return ::core::result::Result::Err($crate::er_internal::ErBailValue::bail(
             (0, $crate::er_internal::ErReady),
             $error,

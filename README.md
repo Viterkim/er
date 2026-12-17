@@ -351,7 +351,7 @@ er = { package = "er-unsync", version = "0.12" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.12.0/er/)
+[Docs.rs](https://docs.rs/er/0.12.1/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 
