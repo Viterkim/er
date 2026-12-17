@@ -23,6 +23,9 @@ macro_rules! __er_add_tree {
     ($tree:expr, [$($result:expr),* $(,)?] $(,)?) => {{
         $crate::__er_add_results!($crate, [$($result),*], $tree)
     }};
+    ($tree:expr, $text:literal $(,)?) => {{
+        $crate::__er_add_results!($crate, [$text], $tree)
+    }};
     ($tree:expr, $results:expr $(,)?) => {{
         $crate::er_internal::ErNew($tree).__er_add_items(
             0,

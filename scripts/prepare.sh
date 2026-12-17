@@ -73,6 +73,7 @@ done
 export CARGO_TARGET_DIR="$PWD/target/packaged"
 cd -- "$release_dir"
 cargo publish --workspace --dry-run
+bash checks/package.sh
 
 printf '\nDry run bingo! You are in %s\n' "$release_dir"
 printf 'Bash:\n'

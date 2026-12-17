@@ -144,6 +144,8 @@ Enums get a constructor per variant.
 
 Fields are debug printed by default, foreign types too. In `#[er(fmt = "{input}")]`, `input` uses Display, or the classic `{input:?}` for Debug. Templates can access nested fields too, like `{oldest.0}` or `{details.message}`. `fmt_skip` leaves a field out, `fmt_censor` prints `*CENSORED*`.
 
+In a public `SendError<E>` you can write `Rejected(#[er(fmt_skip)] E)` so the derive doesn't need `E: Debug`.
+
 `fmt` sets both Display and Debug, or you can override just one with `fmt_display` or `fmt_debug` and leave the other alone:
 
 ```rust

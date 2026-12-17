@@ -17,6 +17,8 @@ mod names;
 mod tests;
 
 use proc_macro::TokenStream;
+use proc_macro2::TokenTree;
+use quote::quote;
 use syn::{DeriveInput, parse_macro_input};
 
 #[proc_macro]
@@ -56,6 +58,18 @@ pub fn __er_bail_branches(input: TokenStream) -> TokenStream {
     er_bail::expand(input.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
+}
+
+#[proc_macro]
+#[doc(hidden)]
+pub fn __er_refuse_format(input: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(input as TokenTree);
+    er_add::refuse_format(
+        &item,
+        "this doesn't format, put the data in your error's fields and an error after it, like `er_bail!(path, error)`",
+    )
+    .map_or_else(syn::Error::into_compile_error, |()| quote!())
+    .into()
 }
 
 #[proc_macro_derive(Er, attributes(er))]

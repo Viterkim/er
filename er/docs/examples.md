@@ -6,13 +6,13 @@ All examples use `use er::*;` (or `use er::prelude::*;` for clippy pedantic).
 
 ## TLDR
 
-Structs: `.er(())`, `.er(path)` and `.er((port, enabled))` for 2+ fields.
+For an empty struct like `ReadPortErr` it's just `.er(())`. Otherwise pass the fields in order, `.er(path)` or `.er((path, msg))` for 2+ fields.
+
+`&Path`, `&str` and `(&Path, &str)` are all `Copy + Debug` so you can write them without a closure, even for `PathBuf` and `String` fields (they only get converted on fails).
+
+To pass the `PathBuf` itself use `.er(|()| path)` or `.er(|()| (path, msg))`. Even if just one value isn't `Copy` the whole tuple goes in the closure. Same for a lookup like `.er(|()| (path, user.name()))`.
 
 Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
-
-Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
-
-For values that aren't `Copy` or a lookup like `user.name()`, use a closure: `.er(|()| (a, b))` or `.er(|()| (path, user.name()))`.
 
 The type is inferred so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
@@ -248,6 +248,8 @@ If you want to give up the error, this also works.
 let result: Result<u16, String> = read_port("85").er_report();
 ```
 
+`read_port()` already did the `.er(())`. On a plain `Result<_, io::Error>` there's no report yet, so you need `.er(..)` before `.er_report()` or `.er_split()`, like `fs::read_to_string(path).er::<ReadFileErr>(path).er_report()`.
+
 For loggers with each line separately you can use `error.for_each_line(|line| log_line(line))?`.
 
 Your `main()` can return `ErMain` and use `.er(())?` even if every command in your CLI has its own error type.
@@ -450,7 +452,7 @@ impl Device {
 
 If you need `Debug` or you're leaving your crate, use `.er_split()` for `(MyError, String)` instead.
 
-## Non errors (ErFormat)
+## Structs inside your error (ErFormat)
 
 For a struct inside your error, `ErFormat` gives the same Display/Debug and constructors, but no `Error`.
 
@@ -723,6 +725,10 @@ if let Err((PortError::InvalidPort { input }, report)) = read_port("nope") {
 
 I recommend using namings for internal/public errors like: `Err`(internal)/`Error`(public).
 
+If you don't have a `Result` you can just do `er_new!(PortError::Missing).er_split()`. To keep the reason underneath you can do `EmptyConfigErr.er(PortError::missing).er_split()`.
+
+You can call `.er()` straight on an error like that, even on a library's `(error, report)` you already matched out (it can go straight in an `er_all!` or `er_bail!` list too).
+
 If your function returns `Result<_, (MyError, String)>` (or just `ErSplit<_, MyError>`), `?` and `er_bail!` split automatically so you don't need to call `.er_split()`:
 
 ```rust
@@ -778,7 +784,7 @@ If their report sits in a field (or a server's response body), you can manually 
 client.send(request).er_save_with("server", |err| &err.body).er(id)?;
 ```
 
-## Non errors (values)
+## Non errors (`JsValue`, `Err(85)`)
 
 Never use `.er_val()` on a tree, you nuke it! This makes a new `ErTree`.
 
@@ -801,13 +807,31 @@ Here's `JsValue` as data on our error:
 
 ```rust
 use js_sys::Reflect;
+use std::fmt;
 use wasm_bindgen::JsValue;
 
 // First we make our own type, remember this is NOT an error
 #[derive(ErFormat)]
+#[er(fmt = Self::text)]
 pub struct JsData {
     pub message: String,
     pub stack: Option<String>,
+}
+impl JsData {
+    fn text(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.stack {
+            Some(stack) => {
+                // Chrome puts the message in the stack too, Firefox doesn't
+                let top = stack.split("\n    at ").next();
+                if top.is_some_and(|top| !top.ends_with(&self.message)) {
+                    writeln!(f, "{}", self.message)?;
+                }
+
+                f.write_str(stack)
+            }
+            None => f.write_str(&self.message),
+        }
+    }
 }
 impl From<JsValue> for JsData {
     fn from(value: JsValue) -> Self {
@@ -1132,7 +1156,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0120-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0121-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

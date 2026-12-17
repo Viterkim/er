@@ -5,7 +5,7 @@ use er::*;
 #[derive(Er)]
 pub struct DeviceErr;
 pub fn diagnostic() -> ErTree<DeviceErr> {
-    DeviceErr.er_add(DeviceErr).into()
+    DeviceErr.er_add(DeviceErr)
 }
 
 #[cfg(test)]

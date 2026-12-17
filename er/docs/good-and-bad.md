@@ -74,8 +74,6 @@ This is the #1 mistake from other report style error handling libs, you will one
 
 If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()`.
 
-Don't rebuild a tree from `t.top`. If a call already gave you an error, add onto it with `.er()` or `.er_with()` so you keep the original error, its location and everything below it.
-
 ## When handling a failure fails too, keep both
 
 ```rust
@@ -123,12 +121,6 @@ pack(frame).er_with(|err| match err {
 })?;
 
 // Good, the case is a field and each layer passes it along
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Pressure {
-    Capacity,
-    Failed,
-}
-
 pack(frame).er_with(|err| (peer, err.pressure))?;
 ```
 
@@ -218,7 +210,7 @@ Put data about this failure in fields on your error (paths, IDs, `ErPanic`, `JsD
 
 ## Don't throw away your error type for a String
 
-`ErTree` doesn't implement `Clone` or `Debug`, so when a message enum or channel needs them it seems easy to make a `Result<(), String>` with `.er_report()` and lose `SaveErr`:
+`ErTree` doesn't implement `Clone` or `Debug`, so when a message enum or channel needs them it seems easy to make a `Result<(), String>` with `.er_report()` and lose `SaveErr` (same goes for a snapshot).
 
 ```rust
 // Bad, now the user only has text and can't match / do flow stuff
@@ -228,15 +220,12 @@ save(path).er_report()
 // Good (still inside your code, needs Clone, no Debug): share the tree and attach it on arrival
 Saved(Result<(), ErSharedTree<SaveErr>>),
 save(path).er_share()
-// on the receiving side, you can still put an ErSharedTree under a normal owned tree, just .er() it like always
-result.er(HandleErr::save)?;
+result.er(HandleErr::save)?; // on the receiving side
 
 // Good (done with the tree / crossing a boundary, or you need Debug + Clone): finish with .er_split()
 Saved(Result<(), (SaveErr, String)>),
 save(path).er_split()
 ```
-
-Same goes for turning your tree into a snapshot or a `String` just to send it over a channel. If you're still in your own process, use `.er_share()` so you keep the real tree, types and locations.
 
 ## Overusing er_find
 
@@ -275,7 +264,7 @@ if let MicErr::Busy = error.top {
 }
 ```
 
-Just show the report instead of searching the tree to write custom notices. Only add enum cases when your code actually does something different on them (like retrying or falling back), and match on your own top error.
+Only add enum cases when your code actually does something different on them (like retrying or falling back), and match on your own top error.
 
 ## Don't escape into Option (or let _ it away)
 
@@ -303,6 +292,16 @@ let _ = finished.send(result);
 `.ok()?` is the cheapest way out of an error, and after it nobody above knows anything failed. Between `.er()` and `.er_val()` you can handle pretty much anything, so don't drop into `Option` just to use `?` (only use `Option` when missing really is a normal answer).
 
 If there's a fallback, let the caller see the error and decide. And if you ignore a result with `let _ =`, leave a quick comment on why it's fine to drop.
+
+## Show it and go on
+
+```rust
+if let Err(error) = socket.close().await {
+    eprintln!("{}", error.er_report());
+}
+```
+
+Lets say a download finished we just couldn't close the socket (only do this where somebody reads what you print). Never return an empty list or `None`.
 
 ## An Option of an error is just a Result
 

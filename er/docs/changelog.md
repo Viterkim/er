@@ -1,3 +1,9 @@
+# 0.12.1
+
+`er_bail!((), "couldn't save {error:?}")` is a compile error now.
+
+Docs.
+
 # 0.12.0
 
 `er_all!` gives you values so `er_try!` is gone. With a list you get a tuple and with a `Vec` or an iter you get a `Vec`. This also means you gotta do `Ok(())` now if you used it as unit return type.
