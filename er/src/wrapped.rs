@@ -29,7 +29,8 @@ pub trait ErWrappedItem {
     label = "`None` needs an error, like `find_user(id).er::<UserErr>(id)`",
     note = "if this is a `result.err()`, pass the whole `result`. With `.er(..)` on it you lose the error",
     note = "an `Option<Result<..>>` needs `.er_flat()` before the `.er(..)`",
-    note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
+    note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`",
+    note = "for `.join()` or `catch_unwind` use `reader.join().er_panic::<ReaderErr>(name)`, and `panic.er_panic_text()` if you only have the panic"
 )]
 pub trait ErAggregateItem<T, Mode> {
     type Ok;
@@ -94,7 +95,8 @@ impl<T> ErWrappedFallback<T> for ErMacroItem<T, ()> {
     label = "`None` needs an error, like `find_user(id).er::<UserErr>(id)`",
     note = "if this is a `result.err()`, pass the whole `result`. With `.er(..)` on it you lose the error",
     note = "an `Option<Result<..>>` needs `.er_flat()` before the `.er(..)`",
-    note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`"
+    note = "for `Err(85)`, put the value on your own error first, like `status.er_val(StatusErr::new)`",
+    note = "for `.join()` or `catch_unwind` use `reader.join().er_panic::<ReaderErr>(name)`, and `panic.er_panic_text()` if you only have the panic"
 )]
 pub trait ErAggregateAdd<I, Mode> {
     #[track_caller]

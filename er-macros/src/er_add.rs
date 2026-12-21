@@ -24,7 +24,7 @@ impl Parse for Input {
         for result in &results {
             refuse_format(
                 &split_attributes(result).1,
-                "this doesn't format (report would just say `{..}`). You should use the error as an arg like `er_bail!(SaveErr, error)`",
+                "this doesn't format (report would just say `{..}`). You should use the error as an arg like `er_bail!(SaveErr, error)`. If you want to print the braces, put the text in a `const`",
             )?;
         }
 

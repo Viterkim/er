@@ -71,6 +71,7 @@ fn classify_debug_arm(input: &Input<'_>, type_name: &str, case: &Case<'_>) -> De
                 .filter(|field| field.printed_by_default());
             match (printed.next(), printed.next()) {
                 (None, _) => DebugArm::Label(case_label(input, type_name, case)),
+                (Some(field), None) if field.options.src_location => DebugArm::Other,
                 (Some(_), None) => match case.shape {
                     Fields::Named(_) => DebugArm::NamedField,
                     Fields::Unnamed(_) => DebugArm::TupleField,
@@ -315,7 +316,14 @@ fn default_fields(input: &Input<'_>, case: &Case<'_>, field_locals: &[Ident]) ->
             continue;
         }
 
-        let reference = field_value(input, case, index, field_locals, true);
+        let reference = if field.options.src_location && field.options.mode == FieldMode::Normal {
+            let er_path = &input.options.er_path;
+            let value = field_value(input, case, index, field_locals, false);
+            quote!(&#er_path::er_internal::impls::format::ShortLocation(#value))
+        } else {
+            field_value(input, case, index, field_locals, true)
+        };
+
         if let Some(name) = &field.item.ident {
             let label = LitStr::new(&plain(name), name.span());
             fields.push(quote!((#label, #reference)));

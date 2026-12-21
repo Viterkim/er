@@ -35,7 +35,7 @@ The consumer just gets normal Rust types which is `ListenError` with real data (
 
 It even bites you across versions of the same crate. An example like Rootcause which has separate Cargo features and conversion modules for `error-stack` 0.5, 0.6 and 0.7 because Rust treats those as three different `Report` types. [Rootcause's Cargo.toml](https://docs.rs/crate/rootcause/0.13.0/source/Cargo.toml.orig)
 
-And not directly related, but similar would be crates that hand their own report type across library boundaries. `exn-anyhow` has to walk Anyhow's causes and rebuild a chain of Exn frames out of text just to bridge two libraries. [exn-anyhow source](https://docs.rs/exn-anyhow/0.1.0/src/exn_anyhow/lib.rs.html#43-56)
+And not directly related, but similar would be crates that hand their own report type across library boundaries. `exn-anyhow` has to walk Anyhow's causes and rebuild a chain of Exn frames out of text just to bridge two libraries. [exn-anyhow source](https://docs.rs/exn-anyhow/0.2.0/src/exn_anyhow/lib.rs.html#43-55)
 
 With `(ListenError, String)` you get lucky and exploit that it's a pattern people generally don't use (so no blanket impl collisions) and that another crate on `anyhow`, `thiserror`, `rootcause`, or a totally different version of Er already knows what to do with a normal error and a `String`. And if the caller IS using Er, the good old `.er()` puts `ListenError` in their tree and automatically saves your report alongside it.
 

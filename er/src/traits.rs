@@ -9,7 +9,7 @@ use crate::internal::{
     ErWithFields, ErWithMutFields, er_make_cold,
 };
 use crate::{ErBranch, ErFindAll, ErResult, ErSnapshot, ErTree, impls::tree::with_source};
-use crate::{ErMake, ErSaveInput, ErSaveRef, ErTest};
+use crate::{ErMake, ErSaveInput, ErSaveRef, ErSrcLocation, ErTest};
 use alloc::string::String;
 use core::convert::identity;
 use core::error::Error;
@@ -127,7 +127,7 @@ pub trait ErContextExt<Mode, Input = ()> {
     /// input.parse::<u16>().er(())?; // Empty struct
     /// fs::read(path).er(path)?; // One field
     /// connect(host, port).er((host, port))?; // More fields
-    /// upload(path).er(|()| (path, user.name()))?; // Compute fields on failure
+    /// upload(path).er(|_| (path, user.name()))?; // Compute fields on failure
     /// fs::read(path).er(|| LoadErr::open(path))?; // Return the whole error
     /// ```
     ///
@@ -360,6 +360,25 @@ pub trait ErIteratorExt<Mode, Input = ()>: Sized {
         A: Error + 'static;
 }
 
+/// For `.join()` and `catch_unwind`.
+pub trait ErPanicExt<Mode> {
+    type Ok;
+
+    /// Like `.er()`, with the panic below your error.
+    ///
+    /// `reader.join().er_panic(name)?;`
+    #[track_caller]
+    fn er_panic<A>(self, error: impl ErMake<A, Mode>) -> ErResult<Self::Ok, A>
+    where
+        A: Error + 'static;
+}
+
+/// For when you only have the panic itself, like in a `match` or a panic hook.
+pub trait ErPanicTextExt {
+    /// `er_bail!(name, [panic.er_panic_text(), closed])` or `info.payload().er_panic_text()`
+    fn er_panic_text(self) -> String;
+}
+
 /// Print, unwrap, split or share a Result holding a tree, a Wrap or an error with saved reports.
 pub trait ErPresentationExt<Kind = ()> {
     type Ok;
@@ -368,6 +387,20 @@ pub trait ErPresentationExt<Kind = ()> {
     /// Get the normal Er result back.
     #[track_caller]
     fn er_tree(self) -> ErResult<Self::Ok, Self::Err>;
+
+    /// Use another line than where you called `.er()`, like your caller's in async code.
+    ///
+    /// `send(request).await.er(name).er_at(caller)?;`
+    #[track_caller]
+    fn er_at(self, location: ErSrcLocation) -> ErResult<Self::Ok, Self::Err>
+    where
+        Self: Sized,
+    {
+        match self.er_tree() {
+            Ok(value) => Ok(value),
+            Err(tree) => Err(tree.er_at(location)),
+        }
+    }
 
     /// The whole report as text, leaves Ok alone.
     #[track_caller]

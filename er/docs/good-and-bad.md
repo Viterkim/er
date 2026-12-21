@@ -72,6 +72,8 @@ read_device().er_with(|err| err.code)
 
 This is the #1 mistake from other report style error handling libs, you will one day accidentally nuke the tree, avoid map_err. And `.er_val()` is for stuff like `Err(85)`, it nukes a tree just as well.
 
+Don't rebuild a tree from `t.top`. If a call already gave you an error, add onto it with `.er()` or `.er_with()` so you keep the original error, its location and everything below it.
+
 If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()`.
 
 ## When handling a failure fails too, keep both
@@ -111,7 +113,7 @@ read_file(path).or_else(|_| read_file(backup))
 let (text, failed) = er_until_ok!((), [read_file(path), read_file(backup)])?;
 ```
 
-## Carry a shared case/logical flow data up
+## Don't repeat the same match at every layer
 
 ```rust
 // Bad, every layer writes the same match again
@@ -121,10 +123,28 @@ pack(frame).er_with(|err| match err {
 })?;
 
 // Good, the case is a field and each layer passes it along
+#[derive(Clone, Copy, ErFormat)]
+pub enum Pressure {
+    Capacity,
+    Failed,
+}
+
+#[derive(Er)]
+pub struct SendErr {
+    pub peer: u32,
+    pub pressure: Pressure,
+}
+
 pack(frame).er_with(|err| (peer, err.pressure))?;
+
+// Only the code that does something about it matches
+match error.top.pressure {
+    Pressure::Capacity => slow_down(peer),
+    Pressure::Failed => disconnect(peer),
+}
 ```
 
-Mapping another error into yours is fine one layer up, but if the same case has to travel through five layers, just put it in a small `Copy` enum and pass it along as a field. Every layer still adds its own stuff, and only the code actually acting on it matches on it (so adding a third case later gives you one compile error).
+Mapping another error into yours is fine one layer up, but if the same case has to travel through five layers, just put it in a small `Copy` enum and pass it along as a field. Every layer still adds its own stuff, and only the code actually acting on it matches on it (so adding a third case later gives you one compile error). Don't use `cancelled: bool` for this, a couple more cases and you've got three bools to check instead of one match.
 
 ## Stop fighting inference (and don't wrap Err again)
 
@@ -206,11 +226,11 @@ image.validate().er_val(|iced| PaintErr::validate(iced))?;
 js_call().er_val(|js| CacheErr::browser(js))?;
 ```
 
-Put data about this failure in fields on your error (paths, IDs, `ErPanic`, `JsData`, or a one-line string error). Sub errors are for other failures, and `.er_save()` is for full reports from outside your tree or stack traces.
+Put data about this failure in fields on your error (paths, IDs, `JsData`, or a one-line string error). Sub errors are for other failures, and `.er_save()` is for full reports from outside your tree or stack traces.
 
 ## Don't throw away your error type for a String
 
-`ErTree` doesn't implement `Clone` or `Debug`, so when a message enum or channel needs them it seems easy to make a `Result<(), String>` with `.er_report()` and lose `SaveErr` (same goes for a snapshot).
+`ErTree` doesn't implement `Clone` or `Debug`, so when a message enum or channel needs them it seems easy to make a `Result<(), String>` with `.er_report()` and lose `SaveErr`:
 
 ```rust
 // Bad, now the user only has text and can't match / do flow stuff
@@ -226,6 +246,8 @@ result.er(HandleErr::save)?; // on the receiving side
 Saved(Result<(), (SaveErr, String)>),
 save(path).er_split()
 ```
+
+Same goes for turning your tree into a snapshot or a `String` just to send it over a channel. If you're still in your own process, use `.er_share()` so you keep the real tree, types and locations.
 
 ## Overusing er_find
 
@@ -254,6 +276,9 @@ let notice = if error.er_contains::<DeviceBusy>() {
     "Microphone failed"
 };
 status.set(notice);
+
+// Also bad, only shows the top message and loses everything underneath
+status.set(error.top.msg);
 
 // Good, just show the report
 status.set(error.er_report());

@@ -525,32 +525,18 @@ pub fn bail_and_new_append_to_tree() {
 }
 
 #[test]
-pub fn panic_field() {
-    #[derive(Er)]
-    struct WorkerErr {
-        name: String,
-        panic: ErPanic,
-    }
+pub fn panics() {
+    type Payload = Box<dyn std::any::Any + Send>;
 
-    let from_str: Result<(), Box<dyn std::any::Any + Send>> = Err(Box::new("boom"));
-    let error = from_str
-        .er_val::<WorkerErr>(|panic| ("reader", panic))
-        .unwrap_err();
-    assert_eq!(error.top.panic.message.as_deref(), Some("boom"));
-    assert_eq!(error.top.panic.to_string(), "Panic(\"boom\")");
-    assert_eq!(format!("{:?}", error.top.panic), "Panic(\"boom\")");
+    let joined: Result<(), Payload> = Err(Box::new("boom"));
+    let error = joined.er_panic::<SubErr>(7).unwrap_err();
+    assert!(error.er_report().ends_with("panicked: boom"));
 
-    let from_string: Box<dyn std::any::Any + Send> = Box::new(String::from("owned"));
-    assert_eq!(
-        ErPanic::from(&from_string).message.as_deref(),
-        Some("owned")
-    );
-    assert_eq!(ErPanic::from(from_string).message.as_deref(), Some("owned"));
+    let owned: Payload = Box::new(String::from("owned"));
+    assert_eq!((&owned).er_panic_text(), "panicked: owned");
 
-    let non_text: Box<dyn std::any::Any + Send> = Box::new(85u8);
-    let silent = ErPanic::from(non_text);
-    assert_eq!(silent.message, None);
-    assert_eq!(silent.to_string(), "Panic");
+    let no_text: Payload = Box::new(85u8);
+    assert_eq!(no_text.er_panic_text(), "panicked without a message");
 }
 
 #[test]

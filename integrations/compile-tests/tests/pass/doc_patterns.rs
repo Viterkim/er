@@ -185,7 +185,7 @@ impl User {
 }
 pub fn sync_user(path: &Path, host: &str, port: u16, user: User) -> ErResult<(), SyncErr> {
     let user = &user;
-    let e = |msg| move |()| (path, user.name(), port, msg);
+    let e = |msg| move |_| (path, user.name(), port, msg);
 
     read_file(path).er(e("read file"))?;
     connect_to(host, port).er(e("connect"))?;
@@ -255,7 +255,7 @@ pub struct ReadInputErr {
 pub fn read_input(path: Option<&Path>) -> ErResult<String, ReadInputErr> {
     match path {
         Some(path) => fs::read_to_string(path).er((path, "load config")),
-        None => io::read_to_string(io::stdin()).er(|()| (None, "read stdin")),
+        None => io::read_to_string(io::stdin()).er(|_| (None, "read stdin")),
     }
 }
 
@@ -281,7 +281,7 @@ pub struct ReadSharedErr {
     pub path: ErShared<PathBuf>,
 }
 pub fn read_shared(path: PathBuf) -> ErResult<String, ReadSharedErr> {
-    fs::read_to_string(&path).er(|()| path)
+    fs::read_to_string(&path).er(|_| path)
 }
 
 #[derive(Er)]
@@ -691,7 +691,6 @@ pub fn check_device(result: Result<(), u8>) -> ErResult<(), StatusErr> {
 #[derive(Er)]
 pub struct ReaderErr {
     pub name: String,
-    pub panic: ErPanic,
 }
 fn load_config() -> Config {
     Config
@@ -699,7 +698,7 @@ fn load_config() -> Config {
 pub fn read_thread(name: &str) -> ErResult<Config, ReaderErr> {
     let reader = thread::spawn(load_config);
 
-    reader.join().er_val(|panic| (name, panic))
+    reader.join().er_panic(name)
 }
 
 #[derive(Er)]

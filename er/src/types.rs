@@ -128,10 +128,3 @@ pub enum ErSavedKind {
     #[cfg(feature = "stack_traces")]
     StackTrace(Arc<Backtrace>),
 }
-
-/// A panic payload from `join()` or `catch_unwind` with its text if it had any.
-/// Use it as a field on your error with `.er_val(|panic| (name, panic))`.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct ErPanic {
-    pub message: Option<String>,
-}

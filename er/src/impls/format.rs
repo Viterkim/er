@@ -1,4 +1,8 @@
-use core::fmt::{self, Debug, Formatter, Result};
+use crate::render::write_location;
+use core::{
+    fmt::{self, Debug, Formatter, Result},
+    panic::Location,
+};
 
 #[inline(never)]
 pub fn debug_struct(
@@ -86,6 +90,13 @@ pub fn debug_tuple_field(
     }
 
     formatter.debug_tuple(name).field(value).finish()
+}
+
+pub struct ShortLocation<'a>(pub &'a Location<'a>);
+impl Debug for ShortLocation<'_> {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
+        write_location(formatter, self.0)
+    }
 }
 
 pub struct Censored;

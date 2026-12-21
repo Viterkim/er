@@ -2,10 +2,9 @@ pub use super::ReportEntry;
 
 use super::location::Locations;
 use super::{Gutter, LineWriter};
-use crate::ErSub;
 use crate::impls::walk::same_error;
 use crate::walk::ErEvents;
-use crate::{ErSaved, ErSrcLocation, ErWalkItem};
+use crate::{ErLevel, ErSaved, ErSrcLocation, ErWalkItem};
 use core::{error::Error, fmt};
 use fmt::Write as _;
 
@@ -69,10 +68,10 @@ impl Message for dyn fmt::Display + '_ {
 }
 
 #[inline(never)]
-pub fn write_report<W: fmt::Write + ?Sized>(
+pub(crate) fn write_report<W: fmt::Write + ?Sized>(
     writer: &mut W,
     error: &(dyn Error + 'static),
-    sub: &[ErSub],
+    sub: ErLevel<'_>,
     extra: &[&[ErSaved]],
     src_location: Option<ErSrcLocation>,
 ) -> fmt::Result {
@@ -110,7 +109,7 @@ pub fn write_report<W: fmt::Write + ?Sized>(
         events.next_index = 1;
         events
     } else {
-        ErEvents::new(error, sub, src_location)
+        ErEvents::from_level(error, sub, src_location)
     };
     let mut rows = ReportRows::new(writer);
     while let Some(event) = events.next_report_row() {

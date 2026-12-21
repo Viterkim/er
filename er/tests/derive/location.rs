@@ -49,10 +49,33 @@ fn constructors() {
     let expected = line!() + 1;
     let err = Empty::new();
     assert_eq!(err.location.line(), expected);
+    assert!(
+        err.to_string()
+            .contains(&format!("location: {}", err.location))
+    );
 
     let expected = line!() + 1;
     let err = <Empty as ErFromFields<(), ErFields>>::er_from_fields(());
     assert_eq!(err.location.line(), expected);
+}
+
+#[test]
+fn only_field() {
+    #[derive(Er)]
+    enum Lost {
+        Here(#[er(src_location)] ErSrcLocation),
+    }
+
+    assert!(Lost::here().to_string().contains(file!()));
+}
+
+#[test]
+fn at() {
+    let caller = Location::caller();
+    let result = Err::<(), _>(fmt::Error).er::<Located>("banana");
+    let report = result.er_at(caller).unwrap_err().er_report();
+    assert_eq!(report.matches(" @ ").count(), 2);
+    assert!(report.contains(&caller.to_string()));
 }
 
 #[test]

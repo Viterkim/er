@@ -5,7 +5,7 @@ mod location;
 
 #[cfg(feature = "stack_traces")]
 pub use location::not_yours;
-pub use report::write_report;
+pub use location::write_location;
 
 use alloc::string::String;
 use core::fmt;

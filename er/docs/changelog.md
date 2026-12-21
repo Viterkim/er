@@ -1,3 +1,25 @@
+# 0.13.0
+
+`er_lib_callback!` added, for libraries that run their user's function (works with `Error`, `Box<dyn Error>`, `anyhow::Error`, `ErResult`, `(MyError, String)` and `String`).
+
+`.er_at(caller)` added, shows your caller's line instead of where you called `.er()` (for async, where `#[track_caller]` doesn't work).
+
+Fix comp error text for '{}' in `er_bail!((), "no route for /users/{id}")` (put the text in a `const`).
+
+Better compile error for owned `PathBuf` or `String` to `.er()` (tells you to borrow it).
+
+Better compile error for a `?` without `.er()` (tells you to put it there).
+
+`#[deprecated]` on your own error doesn't break the build with `deny(warnings)` anymore (same for a deprecated type in a field you put `#[allow(deprecated)]` on).
+
+`ErMain` doesn't print `MainError` on top of a shared error you saved something on (so same behaviour as a non shared/normal one).
+
+`ErPanic` is gone, `reader.join().er_val(|panic| (name, panic))` is now `reader.join().er_panic(name)` (take the panic field off your error, it's below it now). `ErPanic::from(panic)` is `panic.er_panic_text()`.
+
+`#[er(src_location)]` prints the line instead of the type (manual non ErTree capturing edge cases). 
+
+Docs.
+
 # 0.12.1
 
 `er_bail!((), "couldn't save {error:?}")` is a compile error now.

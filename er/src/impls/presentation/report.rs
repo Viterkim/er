@@ -1,6 +1,6 @@
 use crate::InternalReport;
-use crate::render::{REPORT_CAPACITY, write_report};
-use crate::{ErSrcLocation, ErSub};
+use crate::render::{REPORT_CAPACITY, report::write_report};
+use crate::{ErLevel, ErSrcLocation, ErSub};
 use alloc::string::String;
 use core::{error::Error, fmt};
 
@@ -47,7 +47,13 @@ impl InternalReport<'_> {
     }
 
     pub fn write_to(&self, writer: &mut dyn fmt::Write) -> fmt::Result {
-        write_report(writer, self.top, self.sub, self.extra, self.src_location)
+        write_report(
+            writer,
+            self.top,
+            ErLevel::new(self.sub),
+            self.extra,
+            self.src_location,
+        )
     }
 
     #[inline(never)]
@@ -72,7 +78,7 @@ impl InternalReport<'_> {
                 location_bytes,
             },
             self.top,
-            self.sub,
+            ErLevel::new(self.sub),
             self.extra,
             self.src_location,
         );

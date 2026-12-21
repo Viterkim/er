@@ -280,7 +280,7 @@ where
     }
 }
 
-// With the field lookup directly on `.er()`, rustc gives up on `.er(|()| fields)` before it has seen your return type.
+// With the field lookup directly on `.er()`, rustc gives up on `.er(|_| fields)` before it has seen your return type.
 trait MakeInput<A, Mode> {
     type Hint;
 

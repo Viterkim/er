@@ -1,4 +1,5 @@
 use crate::impls::saved::{ErOwnedFailure, ReportText, append_saved_slices};
+use crate::render::report::write_report;
 use crate::{
     ErBranch, ErFields, ErFromFields, ErInputMut, ErMainError, ErMainFailure, ErMainInput,
     ErMainSource, ErReportError, ErSub, ErTree, IntoErBranch, IntoErSnapshot, IntoErTree,
@@ -49,14 +50,13 @@ impl fmt::Display for ReportText {
 impl Error for ReportText {}
 impl<E: ErReportError<()>> fmt::Debug for ErMainFailure<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let saved: Vec<_>;
-        let mut report = self.tree.internal_report();
+        let report = self.tree.internal_report();
 
         if report.top.is::<ErMainError>()
             && let [ErSub::Branch(only), rest @ ..] = report.sub
             && rest.iter().all(|item| item.as_saved().is_some())
         {
-            saved = rest
+            let saved: Vec<_> = rest
                 .iter()
                 .filter_map(ErSub::as_saved)
                 .map(slice::from_ref)
@@ -67,16 +67,13 @@ impl<E: ErReportError<()>> fmt::Debug for ErMainFailure<E> {
             }
 
             let (error, below) = only.stored_view();
-            if below.frozen.is_empty() || below.local.is_empty() {
-                report.top = error;
-                report.sub = if below.local.is_empty() {
-                    below.frozen
-                } else {
-                    below.local
-                };
-                report.src_location = only.src_location.or(report.src_location);
-                report.extra = &saved;
-            }
+            return write_report(
+                formatter as &mut dyn fmt::Write,
+                error,
+                below,
+                &saved,
+                only.src_location.or(report.src_location),
+            );
         }
 
         fmt::Display::fmt(&report, formatter)

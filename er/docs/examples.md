@@ -10,7 +10,7 @@ For an empty struct like `ReadPortErr` it's just `.er(())`. Otherwise pass the f
 
 `&Path`, `&str` and `(&Path, &str)` are all `Copy + Debug` so you can write them without a closure, even for `PathBuf` and `String` fields (they only get converted on fails).
 
-To pass the `PathBuf` itself use `.er(|()| path)` or `.er(|()| (path, msg))`. Even if just one value isn't `Copy` the whole tuple goes in the closure. Same for a lookup like `.er(|()| (path, user.name()))`.
+To pass the `PathBuf` itself use `.er(|_| path)` or `.er(|_| (path, msg))`. Even if just one value isn't `Copy` the whole tuple goes in the closure. Same for a lookup like `.er(|_| (path, user.name()))`.
 
 Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
@@ -123,7 +123,7 @@ Rust can't always tell which enum you mean when the Result goes in a variable or
 If you keep writing the same `match` just to turn `PackErr::Capacity` into `SendErr::Capacity` etc, you can give both errors a `pressure: Pressure` field and just pass the little `Copy` enum along.
 
 ```rust
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, ErFormat)]
 pub enum Pressure {
     Capacity,
     Failed,
@@ -176,7 +176,7 @@ pub fn analyze_batch(result: ErResult<(), ChecksErr>) -> ErResult<(), AnalyzeBat
 
 The thing that this has over map_err is that it makes you not accidentally nuke the tree. It's the operation that modifies the tree (not for giving it up at the end/consuming), so the compiler can help you.
 
-## Reusing context / closures
+## Same fields on every line / reusing context
 
 You can make little helpers if you just want to have the same dynamic context (that changes at runtime), but you want a different message (or other things that can be different).
 
@@ -210,7 +210,7 @@ If a field needs a lookup like `user.name()` or an enum variant, return a closur
 
 ```rust
 let user = &user;
-let e = |msg| move |()| (path, user.name(), port, msg);
+let e = |msg| move |_| (path, user.name(), port, msg);
 
 read_file(path).er(e("read file"))?;
 connect(host, port).er(e("connect"))?;
@@ -356,7 +356,7 @@ We don't have a path when we read the config from stdin. You can change the `pat
 pub fn read_config(path: Option<&Path>) -> ErResult<String, ReadConfigErr> {
     match path {
         Some(path) => fs::read_to_string(path).er((path, "load config")),
-        None => io::read_to_string(io::stdin()).er(|()| (None, "read stdin")),
+        None => io::read_to_string(io::stdin()).er(|_| (None, "read stdin")),
     }
 }
 ```
@@ -395,7 +395,7 @@ pub struct ReadSharedErr {
 }
 
 pub fn read_shared(path: PathBuf) -> ErResult<String, ReadSharedErr> {
-    fs::read_to_string(&path).er(|()| path)
+    fs::read_to_string(&path).er(|_| path)
 }
 
 #[derive(Er)]
@@ -452,9 +452,9 @@ impl Device {
 
 If you need `Debug` or you're leaving your crate, use `.er_split()` for `(MyError, String)` instead.
 
-## Structs inside your error (ErFormat)
+## Structs / enums inside your error (ErFormat)
 
-For a struct inside your error, `ErFormat` gives the same Display/Debug and constructors, but no `Error`.
+For a struct or enum inside your error, `ErFormat` gives the same Display/Debug and constructors, but no `Error`.
 
 ```rust
 #[derive(ErFormat)]
@@ -531,7 +531,7 @@ pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(u16, bo
 
 Rust knows the top err is a `ConfigErr` from your return type, but that tells us nothing about the sub errors in `er_all!`, they can all be different types.
 
-Say you do `let parsed = port.parse::<u16>().er(|()| port);` and just put `parsed` in the list. This can work just because `SubErr` is the only error in your crate you can make from a `&str`. Add another one somewhere and now you get `type annotations needed` in a file you didn't even touch.
+Say you do `let parsed = port.parse::<u16>().er(|_| port);` and just put `parsed` in the list. This can work just because `SubErr` is the only error in your crate you can make from a `&str`. Add another one somewhere and now you get `type annotations needed` in a file you didn't even touch.
 
 This is where you'd use `.er::<SubErr>(port)` like above or `.er(|| SubErr::new(port))`. Same deal with `.er_with::<AnalyzeErr>(|err| err.code)`, `.er_with_mut()`, `.er_with_tree()` and `.er_val()`.
 
@@ -745,6 +745,7 @@ pub fn read_config(path: &Path) -> Result<Config, (ConfigError, String)> {
 For an API or service where you want to log the full report yourself and only hand back the public error you can use `.er_split_with(...)`:
 
 ```rust
+// We assume insert_user() returns ErResult<User, UserError>
 async fn create_user(Json(user): Json<NewUser>) -> Result<Json<User>, UserError> {
     let user = insert_user(user).await.er_split_with(|(error, report)| {
         error!("{report}");
@@ -752,6 +753,118 @@ async fn create_user(Json(user): Json<NewUser>) -> Result<Json<User>, UserError>
     })?;
 
     Ok(Json(user))
+}
+```
+
+If somebody without 'er' uses your lib they can log the report and still use `?` like this (with 'er' you never use `map_err`, you just call `.er()` on the pair):
+
+```rust
+save().map_err(|(err, report)| {
+    tracing::error!("Save failed:\n{report}");
+    err
+})?;
+```
+
+## Libraries that run your user's code
+
+If you only give your lib user's error back a simple `E` is fine:
+
+```rust
+pub fn run<T, E>(job: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    job()
+}
+```
+
+If you want your own error on top, `E: Error` does not work with `ErResult`, `(MyError, String)` and anyhow. You can use `er_lib_callback!` (no er in your public functions):
+
+```rust
+er_lib_callback! { pub trait JobError; }
+
+#[derive(Er)]
+pub struct RunError {
+    pub name: String,
+}
+
+// The report shows their line, not yours
+#[track_caller]
+pub fn run_job<T, E: JobError<Kind>, Kind>(
+    name: &str,
+    job: impl FnOnce() -> Result<T, E>,
+) -> Result<T, (RunError, String)> {
+    JobError::er_report(job()).er(name).er_split()
+}
+```
+
+`JobError::er_report(..)` is the normal `.er_report()`, but for an error you don't know yet. Just copy `Kind`, you never use it. Rust needs it to tell a normal error from a pair.
+
+Your users can then write normal stuff:
+
+```rust
+fn read_port() -> io::Result<String> {
+    fs::read_to_string("port.txt")
+}
+
+#[derive(Er)]
+pub struct SaveErr {
+    pub path: PathBuf,
+}
+
+fn save() -> ErResult<(), SaveErr> {
+    let path = Path::new("/nope/out.txt");
+    fs::write(path, "data").er(path)
+}
+
+if let Err((_, report)) = run_job("read port", read_port) {
+    eprintln!("{report}");
+}
+
+if let Err((_, report)) = run_job("save", save) {
+    eprintln!("{report}");
+}
+```
+
+```text
+RunError { name: "read port" } @ src/main.rs:18:27
+`- No such file or directory (os error 2)
+
+RunError { name: "save" } @ src/main.rs:22:27
+`- SaveErr { path: "/nope/out.txt" } @ src/main.rs:15:29
+   `- No such file or directory (os error 2)
+```
+
+If a closure with `?` needs a type you can do `|| -> io::Result<_> { .. }` or pass a function by name.
+
+If they return a pair you only see the `String`, so they should make it with `.er_split()`.
+
+With async you still want the line where they called you, and `#[track_caller]` does nothing on an `async fn`. You should do `Location::caller()` in a normal function first and give it to `.er_at()`:
+
+```rust
+use std::panic::Location;
+
+#[track_caller]
+pub fn run_async<T, E: JobError<Kind>, Kind>(
+    name: &str,
+    job: impl Future<Output = Result<T, E>>,
+) -> impl Future<Output = Result<T, (RunError, String)>> {
+    let caller = Location::caller();
+
+    async move {
+        JobError::er_report(job.await).er(name).er_at(caller).er_split()
+    }
+}
+```
+
+If they need to match on their own error you can just give it back:
+
+```rust
+pub fn start_job<T, E: JobError<Kind>, Kind>(
+    job: impl FnOnce() -> Result<T, E>,
+) -> Result<T, (E::Err, String)> {
+    JobError::er_split(job())
+}
+
+if let Err((SaveErr { path }, report)) = start_job(save) {
+    eprintln!("Pick another folder than {}\n{report}", path.display());
 }
 ```
 
@@ -918,27 +1031,29 @@ Is this just map_err? Basically yes, but you can only use it on errors that have
 
 ## Panics
 
-Use `.er_val()` with an `ErPanic` field to grab the panic message from `.join()` or `catch_unwind`:
+`.er_panic(name)` is `.er(name)` for `.join()` and `catch_unwind`:
 
 ```rust
 #[derive(Er)]
 pub struct ReaderErr {
     pub name: String,
-    pub panic: ErPanic,
 }
 
 pub fn read(name: &str) -> ErResult<Config, ReaderErr> {
     let reader = thread::spawn(load_config);
 
-    reader.join().er_val(|panic| (name, panic))
+    reader.join().er_panic(name)
 }
 ```
 
 ```text
-ReaderErr { name: "config", panic: Panic("index 85 out of range") } @ src/config.rs:12:19
+ReaderErr { name: "config" } @ src/config.rs:11:19
+`- panicked: index 85 out of range
 ```
 
-If you're only printing it, skip the struct and just do `eprintln!("Reader {name}: {}", ErPanic::from(cause))`.
+If `load_config` already returns an `ErResult<Config, ReaderErr>`, it's `reader.join().er_panic(name).flatten()`, then only a panic gets a new one. If it has another error, `reader.join().er_panic(name)?.er(name)` puts yours on both (don't use the `?` if you still have to clean up after the panic).
+
+If you only have the panic, `panic.er_panic_text()` gives you the text (`info.payload().er_panic_text()` in a panic hook).
 
 ## Nested results
 
@@ -1039,7 +1154,7 @@ Error: TestError @ tests/the_best_test.rs:12:5
 test the_best_test ... FAILED
 ```
 
-Test helper functions should return normal error types (not `ErTest`), since `?` passes an `ErTest` error through without adding context. For Options, `Result<T, ()>`, `Box<dyn Error>` and `(Error, String)` pairs you can use `.er_test()?`.
+Test helper functions should return normal error types (not `ErTest`), since `?` passes an `ErTest` error through without adding context. For Options, `Result<T, ()>`, `Box<dyn Error>` and `(Error, String)` pairs you can use `.er_test()?`. Only a helper with `er_assert_err!` in it has to return `ErTest`.
 
 When a test expects a failure you can use `er_assert_err!`. It fails on Ok or the wrong error and prints the whole report so you see what you got instead:
 
@@ -1156,7 +1271,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0121-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0130-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

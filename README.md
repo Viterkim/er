@@ -6,7 +6,7 @@ Design typed errors around what your caller cares about, not what errors you get
 
 ```toml
 [dependencies]
-er = "0.12"
+er = "0.13"
 ```
 
 [Full examples / usage patterns](er/docs/examples.md)
@@ -221,7 +221,7 @@ Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
 Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
 
-For owned values or a lookup like `user.name()` you should use a closure: `.er(|()| (path, user.name()))`.
+For owned values or a lookup like `user.name()` you should use a closure: `.er(|_| (path, user.name()))`.
 
 The type is inferred so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
@@ -265,13 +265,38 @@ Your errors shouldn't be huge pyramids. Give your caller data to control logic/f
 
 Rust has a type system you can use... Put your message separately as a field and have the other data alongside instead of abusing 'String' and `#[er(fmt)]` (er will format it automatically).
 
-Carry data up with `.er_with(|err|)` instead of runtime searching (`.er_find()`). If you want to share data without cloning you can use `ErShared<T>` on fields, or `.er_share()` on a tree/result when several places need the same failure (and those can even be sub branches on owned trees).
+Carry data up with `.er_with(|err|)` instead of runtime searching (`.er_find()`). When your caller needs to handle one failure differently, look at the error below and make it a variant so they can just match on it:
+
+```rust
+#[derive(Er)]
+pub enum SaveErr {
+    DiskFull { path: PathBuf },
+    Failed { path: PathBuf },
+}
+
+pub fn save(path: &Path, text: &str) -> ErResult<(), SaveErr> {
+    fs::write(path, text).er_with(|err| match err.kind() {
+        ErrorKind::StorageFull => SaveErr::disk_full(path),
+        _ => SaveErr::failed(path),
+    })
+}
+
+// Caller just matches on it, the io error is still in the report
+if let Err(error) = save(path, text) {
+    match error.top {
+        SaveErr::DiskFull { .. } => stop_recording(),
+        SaveErr::Failed { .. } => {}
+    }
+}
+```
+
+If you want to share data without cloning you can use `ErShared<T>` on fields, or `.er_share()` on a tree/result when several places need the same failure (and those can even be sub branches on owned trees).
 
 ### Don't use .map_err()
 
 Do NOT use `map_err` with Er. It's easy to accidentally nuke the tree/report, and there's `.er_split()` for the final boundary (there's also `.er_report()` for just the String).
 
-If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()`.
+If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()` as long as it has `Display`.
 
 ### Picking between the report and the top (or unwrapping)
 
@@ -328,7 +353,7 @@ Simple api with examples/patterns for all cases (for humans), with do's and don'
 If you've got a platform that uses Rc/RefCell (single threaded embassy etc) you can use `er-unsync` (name it `er` so the derives can find it).
 
 ```toml
-er = { package = "er-unsync", version = "0.12" }
+er = { package = "er-unsync", version = "0.13" }
 ```
 
 ## Docs
@@ -351,7 +376,7 @@ er = { package = "er-unsync", version = "0.12" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.12.1/er/)
+[Docs.rs](https://docs.rs/er/0.13.0/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

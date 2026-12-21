@@ -3,6 +3,7 @@ mod path;
 
 #[cfg(feature = "stack_traces")]
 pub use path::not_yours;
+pub use path::write_location;
 
 use alloc::vec::Vec;
 

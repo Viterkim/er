@@ -66,7 +66,7 @@ pub fn __er_refuse_format(input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as TokenTree);
     er_add::refuse_format(
         &item,
-        "this doesn't format, put the data in your error's fields and an error after it, like `er_bail!(path, error)`",
+        "this doesn't format, put the data in your error's fields and an error after it, like `er_bail!(path, error)`. If you want to print the braces, put the text in a `const`",
     )
     .map_or_else(syn::Error::into_compile_error, |()| quote!())
     .into()
@@ -75,7 +75,7 @@ pub fn __er_refuse_format(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(Er, attributes(er))]
 /// Implements Error, Display and Debug and generates constructors.
 /// With a struct, pass its fields to `.er(path)` and let the return type pick the error.
-/// Use `.er(|()| (path, user.name()))` to run a lookup only when the call fails.
+/// Use `.er(|_| (path, user.name()))` to run a lookup only when the call fails.
 ///
 /// Options include `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `fmt_skip`, `fmt_censor`, `exact`,
 /// `default`, `src_location`, `no_new`, `wrap` and `crate`. Use `source` to expose a cause.

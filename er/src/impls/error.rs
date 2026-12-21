@@ -1,5 +1,5 @@
-use crate::render::write_report;
-use crate::{ErBoxedInput, ErErrorPresentationExt, ErReportError, ErSnapshot};
+use crate::render::report::write_report;
+use crate::{ErBoxedInput, ErErrorPresentationExt, ErLevel, ErReportError, ErSnapshot};
 use alloc::boxed::Box;
 use alloc::string::String;
 use core::{error::Error, fmt};
@@ -7,7 +7,15 @@ use core::{error::Error, fmt};
 /// Print an error and its native sources.
 pub fn report_string(error: &(dyn Error + 'static)) -> String {
     let mut report = String::with_capacity(32);
-    if write_report(&mut report as &mut dyn fmt::Write, error, &[], &[], None).is_err() {
+    if write_report(
+        &mut report as &mut dyn fmt::Write,
+        error,
+        ErLevel::new(&[]),
+        &[],
+        None,
+    )
+    .is_err()
+    {
         report.clear();
         report.push_str("ER_FMT_FAILED");
     }
@@ -18,7 +26,13 @@ pub fn write_error_report(
     error: &(dyn Error + 'static),
     mut writer: &mut (impl fmt::Write + ?Sized),
 ) -> fmt::Result {
-    write_report(&mut writer as &mut dyn fmt::Write, error, &[], &[], None)
+    write_report(
+        &mut writer as &mut dyn fmt::Write,
+        error,
+        ErLevel::new(&[]),
+        &[],
+        None,
+    )
 }
 
 impl<E: Error> ErErrorPresentationExt for E {

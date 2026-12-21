@@ -21,7 +21,7 @@ pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
 
         refuse_format(
             &root,
-            "`er_bail!` doesn't format, put the data in your error's fields",
+            "`er_bail!` doesn't format, put the data in your error's fields. If you want to print the braces, put the text in a `const`",
         )?;
 
         Ok(quote! {{

@@ -5,12 +5,21 @@ use crate::{
     ErBranch, ErMainError, ErSaved, ErSnapshotRow, ErSrcLocation, ErSub, ErTestError,
     ErTestFailure, ErTree, IntoErBranch,
 };
+pub use alloc::boxed::Box;
 use alloc::string::String;
 #[cfg(feature = "macros")]
 use alloc::vec::Vec;
 #[cfg(feature = "src_locations")]
 use core::panic::Location;
-use core::{error::Error, marker::PhantomData};
+use core::{any::type_name, error::Error, marker::PhantomData};
+
+pub fn report_or_name<E>(report: String) -> String {
+    if report.trim_start().is_empty() {
+        type_name::<E>().into()
+    } else {
+        report
+    }
+}
 
 /// Prints a whole report without knowing the top's type, so every error type shares one copy of the printing code.
 pub struct InternalReport<'a> {
@@ -50,8 +59,9 @@ pub struct InternalSnapshotReportRef<'a> {
 
 /// How `.er()` and the aggregation macros make the top error.
 #[diagnostic::on_unimplemented(
-    message = "use your error's fields in order, in a closure if one isn't `Copy`",
-    label = "like `.er(|()| (path, user.name()))` or `.er(|| MyErr::new(path, 85))`",
+    message = "use your error's fields in order, not `{Self}`",
+    label = "use `|_|` for fields, like `.er(|_| (path, user.name()))`, and `||` for a whole error, like `.er(|| MyErr::new(path, 85))`",
+    note = "a `PathBuf` or `String` you own is `.er(&path)`",
     note = "an empty struct is just `.er(())`, and for an enum you can use the variant's lowercase function, like `.er(MyErr::not_found)` or `.er(|| MyErr::bad_port(85))`",
     note = "you can skip the closure for `Copy + Debug` values that convert to the field types",
     note = "use `.er_save(title, report)` on the Result or tree, not inside the closure"
@@ -109,7 +119,7 @@ pub struct ErReady;
 /// Build the new top error from the fields returned by the closure.
 pub struct ErFields;
 
-/// `#[derive(Er)]` implements this so `.er(|()| (path, port))` can build your error from the fields.
+/// `#[derive(Er)]` implements this so `.er(|_| (path, port))` can build your error from the fields.
 #[diagnostic::on_unimplemented(
     message = "use the fields of `{Self}` in order, not `{Fields}`",
     label = "like `(path, port)`, leave out `#[er(src_location)]` and trailing `#[er(default)]` fields",
@@ -245,6 +255,25 @@ pub trait ErTreeContext<E, A, Mode> {
     fn with_top(self, tree: ErTree<E>) -> ErTree<A>;
 }
 
+/// What you can use a bare `?` on in a function with an ErResult, your own error or a boxed tree of it.
+#[diagnostic::on_unimplemented(
+    message = "you need `.er(..)` before the `?` here",
+    label = "use `.er(())?`, or your error's fields like `.er(path)?`"
+)]
+#[doc(hidden)]
+pub trait ErTreeInput<E>: ErTreeSource {
+    #[track_caller]
+    fn into_tree_input(self) -> ErTree<E>;
+}
+
+/// You get E0119 without this one, because core already has a `From<ErTree>` for `ErTree`.
+#[diagnostic::on_unimplemented(
+    message = "you need `.er(..)` before the `?` here",
+    label = "use `.er(())?`, or your error's fields like `.er(path)?`"
+)]
+#[doc(hidden)]
+pub trait ErTreeSource {}
+
 #[diagnostic::on_unimplemented(
     message = "use `.er(())?` for ErMain, not just `?`",
     label = "use `.er(())?`, or your error's fields like `.er(path)?`"
@@ -268,18 +297,20 @@ pub trait ErTestInput<Input = ()>: Sized {
 #[cfg_attr(
     not(er_unsync),
     diagnostic::on_unimplemented(
-        message = "use `.er_val(|v| v)` for `{Self}` if it isn't an error",
-        label = "or `#[derive(Er)]` your own type",
-        note = "if it's an `ErTree`, it comes from another version of er, `cargo tree -d` shows you which (don't `.er_val()` it, you'd lose what's below)",
+        message = "er can't add context to `{Self}`",
+        label = "use `.er_val(|v| v)` if it's a value like `Err(85)`, or `#[derive(Er)]` your own type",
+        note = "if it's an `ErTree`, its top isn't `Send + Sync`, or it comes from another version of er (`cargo tree -d` shows you). Don't `.er_val()` it, you'd lose what's below",
+        note = "for your user's `E`, see `er_lib_callback!`",
         note = "an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync)"
     )
 )]
 #[cfg_attr(
     er_unsync,
     diagnostic::on_unimplemented(
-        message = "use `.er_val(|v| v)` for `{Self}` if it isn't an error",
-        label = "or `#[derive(Er)]` your own type",
-        note = "if it's an `ErTree`, it comes from another version of er, `cargo tree -d` shows you which (don't `.er_val()` it, you'd lose what's below)",
+        message = "er can't add context to `{Self}`",
+        label = "use `.er_val(|v| v)` if it's a value like `Err(85)`, or `#[derive(Er)]` your own type",
+        note = "if it's an `ErTree`, its top doesn't own its data, or it comes from another version of er (`cargo tree -d` shows you). Don't `.er_val()` it, you'd lose what's below",
+        note = "for your user's `E`, see `er_lib_callback!`",
         note = "an error should own its data, like a `String` instead of a `&str`"
     )
 )]

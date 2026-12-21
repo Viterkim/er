@@ -44,8 +44,9 @@ pub fn expand(item: &DeriveInput) -> Result<TokenStream> {
     let shields = shield_bindings(&bindings);
     let warnings = warnings(&input);
 
-    let mut output = impl_scope(item, [shields, formatting, constructor_impls, warnings]);
+    let mut output = impl_scope(item, [shields, formatting, constructor_impls]);
     output.extend(constructors);
+    output.extend(warnings);
     Ok(output)
 }
 
