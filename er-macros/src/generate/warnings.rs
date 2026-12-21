@@ -45,9 +45,9 @@ fn span(field: &Field<'_>) -> Span {
     }
 }
 
-fn allows_deprecated(attrs: &[syn::Attribute]) -> bool {
+pub fn allows_deprecated(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        attr.path().is_ident("allow")
+        (attr.path().is_ident("allow") || attr.path().is_ident("expect"))
             && attr
                 .meta
                 .to_token_stream()

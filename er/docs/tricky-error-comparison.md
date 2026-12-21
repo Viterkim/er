@@ -12,15 +12,15 @@ This is a made up `listen()` case to hit the pain points of different error libr
 
 ### Links - Libraries
 
-[thiserror, verbose style](#thiserror-verbose-style-2020-1)
+[thiserror, verbose style](#thiserror-verbose-style-2021-1)
 
 [error-stack](#error-stack-080--thiserror-1)
 
-[Er](#er-0121-1)
+[Er](#er-0130-1)
 
-[thiserror, lazy style](#thiserror-lazy-style-2020-1)
+[thiserror, lazy style](#thiserror-lazy-style-2021-1)
 
-[Anyhow](#anyhow-10104-1)
+[Anyhow](#anyhow-10105-1)
 
 [SNAFU](#snafu-092-1)
 
@@ -28,9 +28,9 @@ This is a made up `listen()` case to hit the pain points of different error libr
 
 [exn](#exn-040--thiserror-1)
 
-[Eros](#eros-080--thiserror-1)
+[Eros](#eros-081--thiserror-1)
 
-[Problemo](#problemo-0013-1)
+[Problemo](#problemo-0017-1)
 
 `(+ thiserror)` means i used its derive to write `Display` and `Error`.
 
@@ -44,7 +44,7 @@ The thing i care about here is what the caller gets... can they match on bad inp
 
 Done on Rust 1.98.1
 
-### thiserror, verbose style (2.0.20)
+### thiserror, verbose style (2.0.21)
 
 Now we make the cases around what our caller cares about and keep the original errors too. Here we use another error enum under `InvalidInput` to keep the IP and port parser errors typed. We could box the source instead, like the SNAFU example below. We also write every `map_err`, source field and bit of context ourselves.
 
@@ -52,15 +52,15 @@ Now we make the cases around what our caller cares about and keep the original e
 
 We get a typed current error with the old errors in a report. The lazy context callback can't see the failed error, so bind needs `map_err`. Lookup finds the error we gave it but not its real nested io source in that copied text frame.
 
-### Er (0.12.1)
+### Er (0.13.0)
 
 We get a typed top error with the stuff our caller cares about. `.er_with()` can read the failed error and keep it underneath. Everything below `.top` needs a search. And the old error can't also sit in a typed source field on the top variant, because the tree owns it.
 
-### thiserror, lazy style (2.0.20)
+### thiserror, lazy style (2.0.21)
 
 One variant per error we got, then `?` works and the originals stay typed. But bad IP and bad port remain separate cases, and we don't have the input, address or available ports when the caller needs them.
 
-### Anyhow (1.0.104)
+### Anyhow (1.0.105)
 
 `?` everything and add string context where it matters. It's short, the report is good and the original errors stay there for downcasting. Our `InvalidInput`, sacred port and available ports are just text though, so the caller can't match on them or pass the ports to `show_available_ports`.
 
@@ -76,11 +76,11 @@ We get a typed current error with the old error kept underneath. Reading `kind()
 
 Exn has a typed top error and a tree underneath. It keeps the old errors, but 0.4.0 has no way to search them (the version after that lets you loop through the frames). Native sources get copied into frames as text, so searching those frames misses the actual io error. Reading `kind()` at bind needs `map_err`. I still think exn is very close to great, which is why i made Er.
 
-### Eros (0.8.0) (+ thiserror)
+### Eros (0.8.1) (+ thiserror)
 
 Eros gives us a union of the original error types, which is nice if those types are what the caller wants. Here bad IP and bad port still differ, and the ports sit in separate context. You can map them into our own cases, but then you have to make those types and map them yourself.
 
-### Problemo (0.0.13)
+### Problemo (0.0.17)
 
 Tags say what happened and attachments hold the data. The caller has to look up both, and finding a tag doesn't even guarantee its attachment is there. Problemo can find errors inside normal `source()` chains. Reading `kind()` at bind still needs `map_err`.
 
@@ -226,7 +226,7 @@ The input is still in the `Input` attachment. This printout doesn't show it.
 
 Let's imagine `find_available_ports(address: SocketAddrV4) -> Vec<u16>` finds ports to suggest, `show_available_ports(ports: &[u16]) -> ()` shows them, and `start_server(listener: TcpListener) -> ()` starts the server.
 
-## thiserror, verbose style (2.0.20)
+## thiserror, verbose style (2.0.21)
 
 Now the error is shaped around the task, without dropping those parser errors.
 
@@ -396,7 +396,7 @@ fn main() {
 
 Error-stack needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Er (0.12.1)
+## Er (0.13.0)
 
 ```rust
 use er::*;
@@ -454,7 +454,7 @@ fn main() {
 
 For Rc/RefCell stuff there's `er-unsync`, same API with Rc, works without pointer atomics too.
 
-## thiserror, lazy style (2.0.20)
+## thiserror, lazy style (2.0.21)
 
 One variant for each error we get, then `?` does the rest. (I know i have done this many many times).
 
@@ -506,7 +506,7 @@ fn main() {
 
 All the original errors are there and most of `listen` is just `?`. But we didn't make one `InvalidInput`, or keep the address and ports for the caller. The function is short, the caller has less to work with.
 
-## Anyhow (1.0.104)
+## Anyhow (1.0.105)
 
 ```rust
 use anyhow::{Context, bail};
@@ -751,7 +751,7 @@ Similar to error-stack and rootcause.
 
 Exn needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Eros (0.8.0) (+ thiserror)
+## Eros (0.8.1) (+ thiserror)
 
 Eros keeps the errors in a union and puts the extra information in context.
 
@@ -833,9 +833,9 @@ fn main_with_union() {
 
 Both parses get the same message, but they're still two types in the union. The ports are in `BindContext`, which the caller has to look up. The kind is on the io error. This version didn't give us one `InvalidInput` or a bind case with both pieces of data. Eros can turn these into our own errors too, but then we have to make those types and map into them.
 
-## Problemo (0.0.13)
+## Problemo (0.0.17)
 
-Problemo's [guide](https://docs.rs/crate/problemo/0.0.13/source/README.md) says small tags for what happened and attachments for the data.
+Problemo's [guide](https://docs.rs/crate/problemo/0.0.17/source/README.md) says small tags for what happened and attachments for the data.
 
 ```rust
 use problemo::*;
@@ -1041,7 +1041,7 @@ fn inspect_device() {
 }
 ```
 
-`downcast_ref` finds `DriverErr`. [`.chain()`](https://docs.rs/anyhow/1.0.104/anyhow/struct.Chain.html) walks its sources, so we can find the io error inside it too.
+`downcast_ref` finds `DriverErr`. [`.chain()`](https://docs.rs/anyhow/1.0.105/anyhow/struct.Chain.html) walks its sources, so we can find the io error inside it too.
 
 ## error-stack
 
@@ -1105,7 +1105,7 @@ fn inspect_device() {
 }
 ```
 
-Problemo's [cause lookup](https://docs.rs/problemo/0.0.13/problemo/trait.Causes.html#method.cause_with_error_type) finds both. It already follows native sources, so we don't have to write that search ourselves.
+Problemo's [cause lookup](https://docs.rs/problemo/0.0.17/problemo/trait.Causes.html#method.cause_with_error_type) finds both. It already follows native sources, so we don't have to write that search ourselves.
 
 # Public errors
 
@@ -1153,7 +1153,7 @@ if let Err((error, report)) = public_error_example(input) {
 
 ## Eros
 
-Eros's [public API guide](https://docs.rs/eros/0.8.0/eros/#public-apis) shows both returning the union, especially between internal crates, and converting it into a plain error. Returning the union makes the caller use Eros to handle it. Here we want to give them a plain error with our cases and fields, so we convert it:
+Eros's [public API guide](https://docs.rs/eros/0.8.1/eros/#public-apis) shows both returning the union, especially between internal crates, and converting it into a plain error. Returning the union makes the caller use Eros to handle it. Here we want to give them a plain error with our cases and fields, so we convert it:
 
 ```rust
 pub fn public_error_example(input: &str) -> Result<TcpListener, ApiError> {

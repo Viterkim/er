@@ -2,8 +2,8 @@
 
 Same bad port for every library. First the easy version, then one with the input added so we can actually see what went wrong.
 
-Links on this page: [thiserror](#thiserror-2020), [error-stack](#error-stack-080), [Er](#er-0121), [Anyhow](#anyhow-10104), [SNAFU](#snafu-092), [rootcause](#rootcause-0130),
-[exn](#exn-040), [Eros](#eros-080), [Problemo](#problemo-0013), [Nightly std::error::Report](#nightly-stderrorreport), [Others](#others)
+Links on this page: [thiserror](#thiserror-2021), [error-stack](#error-stack-080), [Er](#er-0130), [Anyhow](#anyhow-10105), [SNAFU](#snafu-092), [rootcause](#rootcause-0130),
+[exn](#exn-040), [Eros](#eros-081), [Problemo](#problemo-0017), [Nightly std::error::Report](#nightly-stderrorreport), [Others](#others)
 
 For the messy version with several errors and a public boundary, see the [tricky comparison](tricky-error-comparison.md).
 
@@ -19,9 +19,9 @@ So let's call `read_port("aint_even_a_number_cmon_man")` and try adding the inpu
 
 Done on Rust 1.98.1
 
-## thiserror (2.0.20)
+## thiserror (2.0.21)
 
-Helper macro for doing `From<E>`, `Error` and `Display`. [Docs](https://docs.rs/thiserror/2.0.20/thiserror/)
+Helper macro for doing `From<E>`, `Error` and `Display`. [Docs](https://docs.rs/thiserror/2.0.21/thiserror/)
 
 ### Lazy
 
@@ -99,7 +99,7 @@ match read_port("aint_even_a_number_cmon_man") {
 }
 ```
 
-You can also hide that enum behind a public `#[error(transparent)]` newtype with a private field. The consumer doesn't have to know your parser type. [Opaque errors](https://docs.rs/thiserror/2.0.20/thiserror/#details)
+You can also hide that enum behind a public `#[error(transparent)]` newtype with a private field. The consumer doesn't have to know your parser type. [Opaque errors](https://docs.rs/thiserror/2.0.21/thiserror/#details)
 
 ## error-stack (0.8.0)
 
@@ -174,7 +174,7 @@ I love the typed context and keeping the original errors. But you still need to 
 
 Error-stack needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Er (0.12.1)
+## Er (0.13.0)
 
 (hey that's this one)
 
@@ -224,11 +224,11 @@ PortErr { input: "aint_even_a_number_cmon_man" } @ examples/er_context.rs:8:35
 
 For Rc/RefCell stuff there's `er-unsync` same api with Rc.
 
-## Anyhow (1.0.104)
+## Anyhow (1.0.105)
 
 ### Lazy
 
-You don't even make errors. [Docs](https://docs.rs/anyhow/1.0.104/anyhow/)
+You don't even make errors. [Docs](https://docs.rs/anyhow/1.0.105/anyhow/)
 
 ```rust
 use anyhow::Result;
@@ -271,9 +271,9 @@ Printing with `{}` or `.to_string()` only gives `invalid port "aint_even_a_numbe
 
 `{:#}` puts the causes on one line, `{:?}` gives the report above.
 
-Backtraces can be enabled though. [Printing](https://docs.rs/anyhow/1.0.104/anyhow/struct.Error.html#display-representations)
+Backtraces can be enabled though. [Printing](https://docs.rs/anyhow/1.0.105/anyhow/struct.Error.html#display-representations)
 
-You can still downcast to the original error, context can even be a struct. The return type just doesn't name your operation's error. [Context](https://docs.rs/anyhow/1.0.104/anyhow/trait.Context.html)
+You can still downcast to the original error, context can even be a struct. The return type just doesn't name your operation's error. [Context](https://docs.rs/anyhow/1.0.105/anyhow/trait.Context.html)
 
 ## SNAFU (0.9.2)
 
@@ -526,11 +526,11 @@ You don't HAVE to make an error type per function with Exn or Er. But i like dis
 
 Exn needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Eros (0.8.0)
+## Eros (0.8.1)
 
 ### Lazy
 
-No type to write, no error set to list unless you want one. [Docs](https://docs.rs/eros/0.8.0/eros/)
+No type to write, no error set to list unless you want one. [Docs](https://docs.rs/eros/0.8.1/eros/)
 
 ```rust
 pub fn read_port(input: &str) -> eros::Result<u16> {
@@ -574,7 +574,7 @@ Backtrace (disabled):
 
 The caller sees `ParseIntError`, with context saved alongside it. You can erase the set or narrow it (which is cool and different to Er).
 
-There's an optional `context` attribute over the whole function. You can use the arguments but not body locals. For 'this exact command failed', add `.with_context()` at the call. [Attribute](https://docs.rs/eros/0.8.0/eros/attr.context.html)
+There's an optional `context` attribute over the whole function. You can use the arguments but not body locals. For 'this exact command failed', add `.with_context()` at the call. [Attribute](https://docs.rs/eros/0.8.1/eros/attr.context.html)
 
 ### With typed context
 
@@ -641,7 +641,7 @@ fn file_port(path: &str) -> eros::Result<u16, FilePortErr> {
 
 The union gives the caller the original errors, not necessarily the cases you want them to handle. If you want your own typed context, you still have to make and map those types. The [tricky example](tricky-error-comparison.md#eros-2) does that at the public boundary.
 
-## Problemo (0.0.13)
+## Problemo (0.0.17)
 
 ### Lazy
 
@@ -679,9 +679,9 @@ invalid port "aint_even_a_number_cmon_man": invalid digit found in string
 
 `.via(MyErr)` adds your error above the current cause without source being needed, but it returns Problem, so the signature doesn't name your top error type, but the actual errors are kept inside.
 
-The distinctive thing is the caller chooses how failures are dealt with, pass a ProblemReceiver to something like a parser, then choose to collect errors, stop at the first one, or process them as they arrive.
+The distinctive thing is the caller chooses how failures are dealt with, pass a ProblemSink to something like a parser, then choose to collect errors, stop at the first one, or process them as they arrive.
 
-`map_via` adds a cause, `GlossError` is its string error, no custom type. [Docs](https://docs.rs/problemo/0.0.13/problemo/)
+`map_via` adds a cause, `GlossError` is its string error, no custom type. [Docs](https://docs.rs/problemo/0.0.17/problemo/)
 
 It also has `.with(input.to_owned())` for typed attachments. Those aren't automatically printed, so this alone won't put `aint_even_a_number_cmon_man` in the output. You have to read the attachment yourself.
 
@@ -690,10 +690,10 @@ It also has `.with(input.to_owned())` for typed attachments. Those aren't automa
 Same parser, caller chooses whether to collect errors or stop at the first one:
 
 ```rust
-pub fn read_ports(inputs: &[&str], errors: &mut impl ProblemReceiver) -> Result<Vec<u16>, Problem> {
+pub fn read_ports(inputs: &[&str], errors: &mut impl ProblemSink) -> Result<Vec<u16>, Problem> {
     let mut ports = vec![];
     for input in inputs {
-        if let Some(port) = input.parse::<u16>().give_ok(errors)? {
+        if let Some(port) = input.parse::<u16>().report_ok(errors)? {
             ports.push(port);
         }
     }
@@ -709,7 +709,7 @@ let collected = errors.check(); // Err don't forget this
 let stopped = read_ports(&inputs, &mut FailFast); // Err on "aint_even_a_number_cmon_man"
 ```
 
-Collecting 'Ok' can mean partial success, the errors are in the receiver, not Result.
+Collecting 'Ok' can mean partial success, the errors are in the sink, not Result.
 
 ## Nightly std::error::Report
 

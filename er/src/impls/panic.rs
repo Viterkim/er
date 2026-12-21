@@ -1,43 +1,43 @@
-use crate::ErPanic;
-use alloc::{boxed::Box, string::String};
-use core::{any::Any, fmt};
+use crate::{ErContextExt, ErMake, ErPanicExt, ErPanicTextExt, ErResult};
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String};
+use core::{any::Any, error::Error};
 
-impl From<Box<dyn Any + Send>> for ErPanic {
-    fn from(payload: Box<dyn Any + Send>) -> Self {
-        match payload.downcast::<String>() {
-            Ok(message) => Self {
-                message: Some(*message),
-            },
-            Err(payload) => Self::from(&*payload),
+impl<T, Mode> ErPanicExt<Mode> for Result<T, Box<dyn Any + Send>> {
+    type Ok = T;
+
+    #[track_caller]
+    fn er_panic<A>(self, error: impl ErMake<A, Mode>) -> ErResult<T, A>
+    where
+        A: Error + 'static,
+    {
+        match self {
+            Ok(value) => Ok(value),
+            Err(panic) => Err(panic.er_panic_text()).er(error),
         }
     }
 }
-// Borrowed, so you can still `resume_unwind` the payload afterwards.
-impl From<&(dyn Any + Send)> for ErPanic {
-    fn from(payload: &(dyn Any + Send)) -> Self {
-        let message = match payload.downcast_ref::<String>() {
-            Some(message) => Some(message.clone()),
-            None => payload.downcast_ref::<&str>().copied().map(String::from),
+
+impl ErPanicTextExt for &(dyn Any + Send) {
+    fn er_panic_text(self) -> String {
+        let message = match self.downcast_ref::<String>() {
+            Some(message) => Some(message.as_str()),
+            None => self.downcast_ref::<&str>().copied(),
         };
 
-        Self { message }
-    }
-}
-impl From<&Box<dyn Any + Send>> for ErPanic {
-    fn from(payload: &Box<dyn Any + Send>) -> Self {
-        Self::from(&**payload)
-    }
-}
-impl fmt::Display for ErPanic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.message {
-            Some(message) => write!(formatter, "Panic({message:?})"),
-            None => formatter.write_str("Panic"),
+        match message {
+            Some(message) => format!("panicked: {message}"),
+            None => "panicked without a message".to_owned(),
         }
     }
 }
-impl fmt::Debug for ErPanic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
+// A `&Box` is `Any` too, so without this one it never finds the text inside.
+impl ErPanicTextExt for &Box<dyn Any + Send> {
+    fn er_panic_text(self) -> String {
+        (&**self).er_panic_text()
+    }
+}
+impl ErPanicTextExt for Box<dyn Any + Send> {
+    fn er_panic_text(self) -> String {
+        (&*self).er_panic_text()
     }
 }

@@ -11,7 +11,8 @@ use crate::{
 };
 use proc_macro2::{Delimiter, Group, TokenStream};
 use quote::quote;
-use syn::{DeriveInput, Meta};
+use syn::{Data, DeriveInput, Fields, Meta};
+use warnings::allows_deprecated;
 
 pub fn expand(item: &DeriveInput) -> syn::Result<TokenStream> {
     let input = Input::parse(item)?;
@@ -30,11 +31,9 @@ pub fn expand(item: &DeriveInput) -> syn::Result<TokenStream> {
         None => TokenStream::new(),
     };
 
-    let mut output = impl_scope(
-        item,
-        [shields, formatting, error, constructor_impls, warnings],
-    );
+    let mut output = impl_scope(item, [shields, formatting, error, constructor_impls]);
     output.extend(constructors);
+    output.extend(warnings);
     output.extend(wrap);
     Ok(output)
 }
@@ -57,5 +56,26 @@ pub fn allowed_lints(item: &DeriveInput) -> TokenStream {
         }
     }
 
+    if repeats_deprecated(item) {
+        allowed.extend(quote!(#[allow(deprecated)]));
+    }
+
     allowed
+}
+
+// The impls name your type and fields again, so a #[deprecated] on them would warn you about your own derive.
+fn repeats_deprecated(item: &DeriveInput) -> bool {
+    let allowed = |fields: &Fields| fields.iter().any(|field| allows_deprecated(&field.attrs));
+
+    item.attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("deprecated"))
+        || match &item.data {
+            Data::Struct(data) => allowed(&data.fields),
+            Data::Enum(data) => data
+                .variants
+                .iter()
+                .any(|variant| allows_deprecated(&variant.attrs) || allowed(&variant.fields)),
+            Data::Union(_) => false,
+        }
 }

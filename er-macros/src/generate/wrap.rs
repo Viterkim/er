@@ -276,6 +276,12 @@ pub fn expand(
                     self
                 }
 
+                /// Use for others lines other than where you called `.er()` (like your caller's async code).
+                pub fn er_at(mut self, #value: #er_path::ErSrcLocation) -> Self {
+                    self.tree = self.tree.er_at(#value);
+                    self
+                }
+
                 /// Add sub errors to the wrapped tree.
                 #[track_caller]
                 pub fn er_add<#mode, #item_kind>(mut self, #value: impl #er_path::er_internal::aggregate::ErAggregateItems<#item_kind, Item: #er_path::er_internal::ErAllItem<#mode>>) -> Self {

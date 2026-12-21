@@ -1,3 +1,4 @@
+use crate::ErSrcLocation;
 use crate::aggregate::{self, ErAggregateItems};
 #[cfg(not(er_unsync))]
 use crate::impls::boxed::freeze;
@@ -8,8 +9,8 @@ use crate::lines;
 use crate::{
     ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErFindAll, ErInput, ErInputMut,
     ErIntoError, ErLineError, ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree,
-    ErTreeContext, ErWalkTree, ErWithFields, ErWithMutFields, InternalReport, IntoErBranch,
-    IntoErTree, IntoErTreeRef,
+    ErTreeContext, ErTreeInput, ErTreeSource, ErWalkTree, ErWithFields, ErWithMutFields,
+    InternalReport, IntoErBranch, IntoErTree, IntoErTreeRef,
 };
 use crate::{ErLevel, ErSub, ErValue};
 use alloc::{boxed::Box, string::String, vec::Vec};
@@ -241,6 +242,24 @@ impl<E> ErTree<E> {
         self
     }
 
+    /// Use another line than where you called `.er()`, like your caller's in async code.
+    pub fn er_at(mut self, location: ErSrcLocation) -> Self {
+        // A plain error below has the same line, and it only stays hidden when both are equal.
+        for sub in &mut self.sub {
+            if let ErSub::Branch(branch) = sub
+                && self.src_location.is_some()
+                && branch.src_location == self.src_location
+                && branch.sub.iter().all(|sub| matches!(sub, ErSub::Saved(_)))
+                && !branch.error.is_shared()
+            {
+                branch.src_location = Some(location);
+            }
+        }
+
+        self.src_location = Some(location);
+        self
+    }
+
     /// Take the top error and its whole report out of the tree.
     #[must_use]
     #[track_caller]
@@ -308,10 +327,17 @@ where
         <&'b P as IntoErTreeRef<'a>>::into_er_tree_ref(self)
     }
 }
-impl<E: Error + 'static> From<E> for ErTree<E> {
+impl<E, X: ErTreeInput<E>> From<X> for ErTree<E> {
     #[track_caller]
-    fn from(error: E) -> Self {
-        Self::from_top(error)
+    fn from(error: X) -> Self {
+        error.into_tree_input()
+    }
+}
+impl<E: Error + 'static> ErTreeSource for E {}
+impl<E: Error + 'static> ErTreeInput<E> for E {
+    #[track_caller]
+    fn into_tree_input(self) -> ErTree<E> {
+        ErTree::from_top(self)
     }
 }
 impl<E: Into<ErBoxError>> IntoErBranch for ErTree<E> {

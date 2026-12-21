@@ -855,7 +855,10 @@ pub fn append_saved_slices(mut report: String, saved: &[&[ErSaved]]) -> String {
     report
 }
 
-fn saved_report(title: &'static str, report: String) -> ErSaved {
+fn saved_report(type_name: &'static str, report: String) -> ErSaved {
+    // You don't learn anything new from audio::StartError<audio::Branch<my_app::OpenErr, ..>>.
+    let title = type_name.split('<').next().unwrap_or(type_name);
+
     ErSaved {
         title: title.into(),
         kind: ErSavedKind::Text(report),

@@ -1,4 +1,5 @@
 use super::RenderedPath;
+use core::{fmt, panic::Location};
 
 pub const MIN_CACHE_PATH: usize = "registry/src/-0000000000000000/a/b".len();
 
@@ -8,6 +9,15 @@ pub fn render_path(file: &str) -> RenderedPath<'_> {
     #[cfg(feature = "small_path_src")]
     let path = small_path(path);
     path
+}
+
+pub fn write_location(writer: &mut fmt::Formatter<'_>, location: &Location<'_>) -> fmt::Result {
+    match render_path(location.file()) {
+        RenderedPath::Plain(path) => writer.write_str(path)?,
+        RenderedPath::Git { repo, tail } => write!(writer, "{repo}{tail}")?,
+    }
+
+    write!(writer, ":{}:{}", location.line(), location.column())
 }
 
 /// Code you didn't write: a crates.io or git dependency in cargo's cache, or std in the toolchain.

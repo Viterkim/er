@@ -63,7 +63,7 @@ impl<A, F: FnOnce(()) -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErFields, 
     note = "if this is a `result.err()`, pass the whole `result`. With `.er(..)` on it you lose the error",
     note = "any other `Option` needs an error for `None`, like `find_user(id).er::<UserErr>(id)`",
     note = "use `.into_iter()` for other collections",
-    note = "data like an `ErPanic` should be a field on your error, `.er_val(|panic| (name, panic))`"
+    note = "a panic is `panic.er_panic_text()`"
 )]
 #[doc(hidden)]
 pub trait ErAggregateItems<Kind> {

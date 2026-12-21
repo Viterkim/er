@@ -174,7 +174,7 @@ pub struct ConnectErr {
 
 You can also use a formatting fn instead of a string for all of these, like `#[er(fmt_display_alt = Self::details)]`.
 
-`ErFormat` gives the same constructors and Debug/Display, but no Error. Useful for structs inside your error.
+`ErFormat` gives the same constructors and Debug/Display, but no Error. Useful for structs and enums inside your error.
 
 ## Wrap with std_error
 

@@ -1,6 +1,9 @@
 #[cfg(not(er_unsync))]
 use crate::{ErBoxError, ErSources};
-use crate::{ErBranch, ErInputMut, ErTree, IntoErBranch, IntoErTree, IntoErTreeRef};
+use crate::{
+    ErBranch, ErInputMut, ErTree, ErTreeInput, ErTreeSource, IntoErBranch, IntoErTree,
+    IntoErTreeRef,
+};
 use crate::{ErTestError, ErTestFailure};
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -108,9 +111,10 @@ impl<P: IntoErTree> IntoErTree for Box<P> {
         (*self).into_er_tree()
     }
 }
-impl<E> From<Box<ErTree<E>>> for ErTree<E> {
-    fn from(tree: Box<ErTree<E>>) -> Self {
-        tree.into_er_tree()
+impl<E> ErTreeSource for Box<ErTree<E>> {}
+impl<E> ErTreeInput<E> for Box<ErTree<E>> {
+    fn into_tree_input(self) -> ErTree<E> {
+        self.into_er_tree()
     }
 }
 impl<E: Error + 'static> From<Box<ErTree<E>>> for (E, String) {
