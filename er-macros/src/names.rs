@@ -47,7 +47,7 @@ pub fn collect_identifiers(tokens: TokenStream, names: &mut HashSet<String>) {
 pub fn is_reserved_name(name: &str, with_wrap: bool) -> bool {
     let name = name.trim_start_matches("r#");
     name.starts_with('_')
-        || matches!(name, "Self" | "Into" | "ErTree" | "ErSharedTree")
+        || matches!(name, "Into" | "ErTree" | "ErSharedTree")
         || (with_wrap
             && matches!(
                 name,
@@ -98,19 +98,16 @@ pub fn binding(reserved: &HashSet<String>, name: &str) -> Ident {
     Ident::new(&name, Span::mixed_site())
 }
 
-pub fn shield_bindings<'a>(bindings: impl IntoIterator<Item = &'a Ident>) -> TokenStream {
-    let mut bindings = bindings.into_iter();
-    let Some(first) = bindings.next() else {
-        return TokenStream::new();
-    };
-    let Some(second) = bindings.next() else {
-        return quote!(use ::core::mem::drop as #first;);
-    };
+pub fn shield_bindings(bindings: &[&Ident]) -> TokenStream {
+    match bindings {
+        [] => return TokenStream::new(),
+        [only] => return quote!(use ::core::mem::drop as #only;),
+        _ => (),
+    }
 
     let mut seen = HashSet::new();
-    let bindings = [first, second]
-        .into_iter()
-        .chain(bindings)
+    let bindings = bindings
+        .iter()
         .filter(|binding| seen.insert(plain(binding)));
 
     // Mixed-site hygiene still resolves constants in patterns. Functions can be shadowed.

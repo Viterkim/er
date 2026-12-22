@@ -15,8 +15,8 @@ but who would use that so whatever. and its more generated stuff.
 
 And doing an alias to E with E::invalid_port() is the same, so eh.
 
-## Fix wrap / std_error, even though its a really rare edge case
+## One allocation for a hundred errors
 
-Right now `.er()` and `.er_add(wrapped)` just box a `std_error` Wrap, so with `output = report` the log looks fine while `.er_find()` completely misses the errors inside it. Having to remember `.er_tree()` first is still a cope solution that sucks.
+`er_all!` over a list puts every error in its own box, so 100 errors are 101 allocations. When they're all the same type they can sit in one Vec behind a single box, then it's 7 and making and dropping them is over 5 times cheaper.
 
-Tried a bunch of ways to unwrap it automatically and every one of them broke something else. Checking `source()` on the way in called it on every ordinary error, the `Unpin` trick broke `.er_add(SendError(wrapped))`, and checking while walking slowed down walking ordinary errors by 39% and broke once a sibling got added. Leaving it alone for now.
+Built it twice, both times it lost. Reading an error back out of the batch makes printing slower, so a list of 10 that you make and print once ends up 3% slower than just boxing them. Only really long lists win, and every ordinary `.er()` paid for those (410 to 429 instructions in a normal release build).

@@ -6,7 +6,6 @@ pub mod error;
 #[doc(hidden)]
 pub mod format;
 pub mod iterator;
-pub mod lines;
 pub mod main;
 pub mod panic;
 // Ambiguous on purpose with er-unsync, otherwise a static lock guard could stay locked inside the tree.
@@ -24,6 +23,7 @@ pub mod snapshot;
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 pub mod source;
+pub mod subs;
 pub mod testing;
 pub mod tree;
 pub mod walk;

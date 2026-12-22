@@ -66,11 +66,7 @@ pub fn unwrap_messages() {
 pub fn lines() {
     let snapshot = ErTree::new(Message::new("top"), [Message::new("sub")]).er_snapshot();
     let mut lines = Vec::new();
-    assert!(
-        snapshot
-            .for_each_line(|l| lines.push(l.to_string()))
-            .is_ok()
-    );
+    snapshot.for_each_line(|l| lines.push(l.to_string()));
     assert_eq!(lines.join("\n"), snapshot.er_report());
 
     let failure = String::from("stop");
@@ -79,7 +75,7 @@ pub fn lines() {
         calls += 1;
         Err(&failure)
     });
-    assert_eq!(result, Err(ErLineError::Callback(&failure)));
+    assert_eq!(result, Err(&failure));
     assert_eq!(calls, 1);
 }
 

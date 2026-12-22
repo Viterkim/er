@@ -7,8 +7,8 @@ macro_rules! er_bail {
         $crate::er_bail!(())
     };
     (|_| $fields:expr $(,)?) => {{
-        return ::core::result::Result::Err($crate::er_internal::ErBailValue::bail(
-            (0, $crate::er_internal::ErFields), $crate::er_internal::factory(|()| $fields)(()),
+        return ::core::result::Result::Err($crate::er_internal::ErBailFields::er_bail_fields(
+            $crate::er_internal::factory(|()| $fields)(()),
         ));
     }};
     (|| $error:expr $(,)?) => {
@@ -16,10 +16,7 @@ macro_rules! er_bail {
     };
     ($error:expr $(,)?) => {{
         $crate::__er_refuse_format!($error);
-        return ::core::result::Result::Err($crate::er_internal::ErBailValue::bail(
-            (0, $crate::er_internal::ErReady),
-            $error,
-        ));
+        return ::core::result::Result::Err($crate::er_internal::ErBailValue::bail(0, $error));
     }};
     (|_| $fields:expr, $($branches:tt)+) => {
         $crate::__er_bail_branches!($crate, ($crate::er_internal::factory(|()| $fields)), $($branches)+)

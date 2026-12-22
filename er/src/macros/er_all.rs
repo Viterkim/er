@@ -18,7 +18,6 @@ macro_rules! er_all {
     ($top:expr, $results:expr $(,)?) => {{
         // The let gives back a lock from `$results` first, making your error or dropping the values might need it.
         let (__er_values, __er_errors) = $crate::er_internal::aggregate::gather_values(
-            0,
             $crate::er_internal::aggregate::ErAggregateItems::er_items($results),
         );
         if <[$crate::ErSub]>::is_empty(&__er_errors) {
@@ -28,11 +27,14 @@ macro_rules! er_all {
             ::core::result::Result::Err(
                 $crate::er_internal::aggregate::tree_from_branches(
                     __er_errors,
-                    $crate::er_internal::aggregate::ErBatchTop::into_batch_top($top),
+                    { use $crate::er_internal::aggregate::ErBatchTop as _; $crate::er_internal::ErNew($top).into_batch_top() },
                 ),
             )
         }
     }};
+    ($top:expr, $first:expr, $($more:expr),+ $(,)?) => {
+        ::core::compile_error!("use one list, like `er_all!((), [read(), parse()])`, and a tuple when your error has more fields, like `er_all!((path, msg), [read(), parse()])`")
+    };
     ($results:expr $(,)?) => {
         ::core::compile_error!("use `er_all!((), [parse()])`, put the top error's fields first")
     };

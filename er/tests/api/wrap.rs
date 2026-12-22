@@ -168,6 +168,17 @@ pub fn std_error() {
 }
 
 #[derive(Er)]
+#[er(wrap(output = top, std_error))]
+pub struct ForeignErr;
+#[test]
+pub fn std_error_sibling() {
+    let wrapped = ForeignErrWrap::from(ErTree::new(ForeignErr, [InnerErr]));
+    let tree = ErTree::new(HandlerErr, [wrapped]).er_add(InnerErr);
+
+    assert_eq!(tree.er_report().matches("InnerErr").count(), 2);
+}
+
+#[derive(Er)]
 #[er(wrap(name = GenericWrap, output = report))]
 pub struct GenericErr<T> {
     pub value: T,
@@ -203,7 +214,7 @@ pub fn borrowed_top() {
     let tree = ErTree {
         top: BorrowedErr::new(&text),
         src_location: None,
-        sub: Vec::new(),
+        sub: ErSubs::default(),
     };
     let wrapped = BorrowedErrWrap::from(tree);
 

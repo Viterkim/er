@@ -1,11 +1,12 @@
 use super::{allowed_lints, replace_self::ReplaceSelf};
+use crate::format;
 use crate::input::attrs::{WrapOptions, WrapOutput};
 use crate::names::{binding, identifiers, shield_bindings};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::HashSet;
 use syn::visit_mut::VisitMut as _;
-use syn::{DeriveInput, Generics, Ident, Path, Type, parse_quote};
+use syn::{DeriveInput, Ident, Path, Type, parse_quote};
 
 pub fn expand(
     input: &DeriveInput,
@@ -21,7 +22,7 @@ pub fn expand(
     let title = binding(reserved, "title");
     let saved = binding(reserved, "saved");
     let writer = binding(reserved, "writer");
-    let shields = shield_bindings([&tree, &value, &top, &wrapped, &title, &saved, &writer]);
+    let shields = shield_bindings(&[&tree, &value, &top, &wrapped, &title, &saved, &writer]);
 
     let error = &input.ident;
     let wrap = match &options.name {
@@ -71,16 +72,15 @@ pub fn expand(
 
     let item_kind = binding(&branch_names, "__ErItemKind");
     let conversion = if options.std_error {
-        let source = (options.output == Some(WrapOutput::Top)).then(|| {
-            quote! {
-                fn source(&self) -> ::core::option::Option<&(dyn ::core::error::Error + 'static)> {
-                    ::core::error::Error::source(&self.tree.top)
-                }
-            }
-        });
+        let below = match options.output {
+            Some(WrapOutput::Top) => quote!(source),
+            Some(WrapOutput::Report) | None => quote!(printed_source),
+        };
         quote! {
             impl #root_impl ::core::error::Error for #wrap #type_generics #root_where {
-                #source
+                fn source(&self) -> ::core::option::Option<&(dyn ::core::error::Error + 'static)> {
+                    self.tree.sub.#below()
+                }
             }
         }
     } else {
@@ -93,6 +93,16 @@ pub fn expand(
             impl #impl_generics ::core::convert::From<#wrap #type_generics> for #alloc::boxed::Box<#inner> #where_clause {
                 fn from(#wrapped: #wrap #type_generics) -> Self {
                     #alloc::boxed::Box::new(#wrapped.tree)
+                }
+            }
+            impl #root_impl ::core::convert::From<#wrap #type_generics> for (#stored, #alloc::string::String) #root_where {
+                fn from(#wrapped: #wrap #type_generics) -> Self {
+                    ::core::convert::From::from(#wrapped.tree)
+                }
+            }
+            impl #root_impl ::core::convert::From<#alloc::boxed::Box<#wrap #type_generics>> for (#stored, #alloc::string::String) #root_where {
+                fn from(#wrapped: #alloc::boxed::Box<#wrap #type_generics>) -> Self {
+                    ::core::convert::From::from(#wrapped.tree)
                 }
             }
             impl #impl_generics #er_path::er_internal::impls::saved::ErOwnedFailure for #wrap #type_generics #where_clause {
@@ -152,13 +162,14 @@ pub fn expand(
                 ),
             };
 
-            formatting(er_path, &wrap, generics, &display, formatter)
+            let (params, bounds) = (format::parameters(generics), format::predicates(generics));
+            quote!(#er_path::__er_derived! { fmt [#params] [#wrap #type_generics] [#bounds] self #formatter { #display } })
         }
     };
 
     let std_error_docs = options.std_error.then(|| {
         quote! {
-            /// Use `.er_tree().er(..)` or you box the whole Wrap and `.er_find()` won't see inside it.
+            /// `.er(..)` puts the whole Wrap in the tree and `.er_find()` only finds it as the Wrap. Use `.er_tree().er(..)` to find your error.
             /// Same goes for `.er_with()` on a Result. On the Wrap itself `.er_with()` takes the tree out for you.
         }
     });
@@ -276,7 +287,7 @@ pub fn expand(
                     self
                 }
 
-                /// Use for others lines other than where you called `.er()` (like your caller's async code).
+                /// Use another line than where you called `.er()`, like your caller's in async code.
                 pub fn er_at(mut self, #value: #er_path::ErSrcLocation) -> Self {
                     self.tree = self.tree.er_at(#value);
                     self
@@ -309,53 +320,6 @@ pub fn expand(
             }
             #presentation
             #formatting
-        };
-    }
-}
-
-fn formatting(
-    er_path: &Path,
-    wrap: &Ident,
-    generics: &Generics,
-    display: &TokenStream,
-    formatter: &Ident,
-) -> TokenStream {
-    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
-    let reserved = identifiers(quote!(#generics #wrap #er_path));
-    let failure = binding(&reserved, "__ErLineFailure");
-    let emit = binding(&reserved, "__er_emit");
-    let shields = shield_bindings([formatter, &emit]);
-
-    quote! {
-        const _: () = {
-            #shields
-
-            impl #impl_generics #wrap #type_generics #where_clause {
-                /// Formats once and passes each line to the callback without its ending.
-                pub fn for_each_line(&self, #emit: impl ::core::ops::FnMut(&::core::primitive::str)) -> ::core::fmt::Result {
-                    #er_path::er_internal::lines::for_each_line(self, #emit)
-                }
-
-                /// Like `for_each_line()`, but the callback can fail.
-                pub fn try_for_each_line<#failure>(
-                    &self,
-                    #emit: impl ::core::ops::FnMut(&::core::primitive::str) -> ::core::result::Result<(), #failure>,
-                ) -> ::core::result::Result<(), #er_path::ErLineError<#failure>> {
-                    #er_path::er_internal::lines::try_for_each_line(self, #emit)
-                }
-            }
-            impl #impl_generics ::core::fmt::Display for #wrap #type_generics #where_clause {
-                fn fmt(&self, #formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    #display
-                }
-            }
-            impl #impl_generics ::core::fmt::Debug for #wrap #type_generics #where_clause {
-                fn fmt(&self, #formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    ::core::fmt::Display::fmt(self, #formatter)
-                }
-            }
-
-
         };
     }
 }

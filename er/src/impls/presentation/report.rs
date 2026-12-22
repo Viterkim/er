@@ -1,12 +1,13 @@
 use crate::InternalReport;
 use crate::render::{REPORT_CAPACITY, report::write_report};
-use crate::{ErLevel, ErSrcLocation, ErSub};
+use crate::{ErLevel, ErSaved, ErSrcLocation, ErSub};
 use alloc::string::String;
 use core::{error::Error, fmt};
 
-struct ReportBuffer<'a> {
-    text: &'a mut String,
-    location_bytes: usize,
+/// Everything prints into this one. With a second writer type you get all the printing code in your program twice.
+pub(crate) struct ReportBuffer<'a> {
+    pub text: &'a mut String,
+    pub location_bytes: usize,
 }
 impl ReportBuffer<'_> {
     #[cold]
@@ -56,42 +57,50 @@ impl InternalReport<'_> {
         )
     }
 
-    #[inline(never)]
     pub fn render_string(&self) -> String {
-        let (mut text, location_bytes) =
-            if self.sub.is_empty() && self.extra.iter().all(|slice| slice.is_empty()) {
-                (
-                    String::new(),
-                    self.src_location.map_or(16, |loc| loc.file().len() + 40),
-                )
-            } else {
-                let rows = match self.sub {
-                    [ErSub::Branch(branch)] => 1 + branch.sub.len(),
-                    sub => sub.len(),
-                };
-                let capacity = (8 * rows).max(REPORT_CAPACITY).next_power_of_two();
-                (String::with_capacity(capacity), 0)
-            };
-        let result = write_report(
-            &mut ReportBuffer {
-                text: &mut text,
-                location_bytes,
-            },
+        render_level(
             self.top,
             ErLevel::new(self.sub),
             self.extra,
             self.src_location,
-        );
-        if result.is_err() {
-            text.clear();
-            text.push_str("ER_FMT_FAILED");
-        }
-
-        text
+        )
     }
+}
+
+#[inline(never)]
+pub(crate) fn render_level(
+    top: &(dyn Error + 'static),
+    sub: ErLevel<'_>,
+    extra: &[&[ErSaved]],
+    src_location: Option<ErSrcLocation>,
+) -> String {
+    let (mut text, location_bytes) = if sub.is_empty() && extra.iter().all(|slice| slice.is_empty())
+    {
+        (
+            String::new(),
+            src_location.map_or(16, |loc| loc.file().len() + 40),
+        )
+    } else {
+        let rows = match sub.local {
+            [ErSub::Branch(branch)] => 1 + branch.sub.len(),
+            sub => sub.len(),
+        };
+        let capacity = (8 * rows).max(REPORT_CAPACITY).next_power_of_two();
+        (String::with_capacity(capacity), 0)
+    };
+    let mut buffer = ReportBuffer {
+        text: &mut text,
+        location_bytes,
+    };
+    if write_report(&mut buffer, top, sub, extra, src_location).is_err() {
+        text.clear();
+        text.push_str("ER_FMT_FAILED");
+    }
+
+    text
 }
 impl fmt::Display for InternalReport<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_to(formatter)
+        formatter.write_str(&self.render_string())
     }
 }

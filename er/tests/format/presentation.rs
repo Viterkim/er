@@ -12,18 +12,15 @@ pub fn failing() -> ErResult<(), AppErr> {
 
 #[test]
 pub fn results() {
-    fn check<'a, P: IntoErTreeRef<'a, Error = AppErr>>(error: P, expected: &str) {
-        assert_eq!(Err::<(), _>(error).er_report().unwrap_err(), expected);
-    }
-
     let tree = failing().unwrap_err();
     let expected = tree.er_report();
 
     assert_eq!(failing().er_report().unwrap_err(), expected);
 
-    check(&tree, &expected);
-    check(&Arc::new(&tree), &expected);
-    check(&Rc::new(&tree), &expected);
+    let shared = (Arc::new(&tree), Rc::new(&tree));
+    assert_eq!(Err::<(), _>(&tree).er_report().unwrap_err(), expected);
+    assert_eq!(Err::<(), _>(&shared.0).er_report().unwrap_err(), expected);
+    assert_eq!(Err::<(), _>(&shared.1).er_report().unwrap_err(), expected);
 }
 
 #[test]
@@ -45,7 +42,6 @@ pub fn lines() {
     let tree = failing().unwrap_err();
     let mut lines = Vec::new();
 
-    tree.for_each_line(|line| lines.push(line.to_owned()))
-        .unwrap();
+    tree.for_each_line(|line| lines.push(line.to_owned()));
     assert_eq!(lines.join("\n"), tree.er_report());
 }

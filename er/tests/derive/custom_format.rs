@@ -545,7 +545,7 @@ pub fn projected_and_borrowed_fields() {
     let text = String::from("borrowed");
     let tree = ErTree {
         top: BorrowedErr::new(&text),
-        sub: Vec::new(),
+        sub: ErSubs::default(),
 
         src_location: None,
     };

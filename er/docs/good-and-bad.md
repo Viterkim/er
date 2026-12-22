@@ -146,6 +146,8 @@ match error.top.pressure {
 
 Mapping another error into yours is fine one layer up, but if the same case has to travel through five layers, just put it in a small `Copy` enum and pass it along as a field. Every layer still adds its own stuff, and only the code actually acting on it matches on it (so adding a third case later gives you one compile error). Don't use `cancelled: bool` for this, a couple more cases and you've got three bools to check instead of one match.
 
+If it's only text for the person reading the error (like "unmount it first"), you don't have to pass it at all. Make it its own error at the bottom, then everybody above just writes `.er(..)` and it's still in the report.
+
 ## Stop fighting inference (and don't wrap Err again)
 
 ```rust
@@ -168,7 +170,7 @@ match load_file(path) {
 }
 ```
 
-The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. If you already matched out the error, just put it in `er_bail!`, no need to turn it back into an `Err` to call `.er()` on it.
+The derive already made `LoadErr::missing` for you, wrapping it in a closure is just noise. Your function already returns `ErResult<_, LoadErr>` so `::<LoadErr>` is spam. Same for a struct, `.er(|| ReadErr::new(path, msg))` is just `.er((path, msg))`. If you already matched out the error, just put it in `er_bail!`, no need to turn it back into an `Err` to call `.er()` on it.
 
 ## NEVER put a tree in a field on your error
 

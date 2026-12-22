@@ -1,12 +1,12 @@
 pub mod body;
 
-use crate::generate::{construct, impl_scope, warnings::warnings};
+use crate::generate::{construct, warnings::warnings, with_lints};
 use crate::input::{
     Input,
     bounds::format_generics,
     format::{FormatBody, Output},
 };
-use crate::names::{binding, shield_bindings};
+use crate::names::binding;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, Error, Ident, Result};
@@ -29,8 +29,7 @@ pub fn expand(item: &DeriveInput) -> Result<TokenStream> {
     }
 
     let formatter = binding(&input.names, "__er_f");
-    let mut bindings = Vec::new();
-    let formatting = implementations(&input, &formatter, &mut bindings);
+    let formatting = implementations(&input, &formatter);
 
     let needs_fields = input.cases.iter().any(|case| {
         case.default_variant
@@ -39,22 +38,15 @@ pub fn expand(item: &DeriveInput) -> Result<TokenStream> {
                 .iter()
                 .any(|field| field.options.default.is_some() || field.options.src_location)
     });
-    let (constructor_impls, constructors) =
-        construct::implementations(&input, needs_fields, &mut bindings)?;
-    let shields = shield_bindings(&bindings);
+    let constructors = construct::implementations(&input, needs_fields)?;
     let warnings = warnings(&input);
 
-    let mut output = impl_scope(item, [shields, formatting, constructor_impls]);
-    output.extend(constructors);
+    let mut output = with_lints(item, [formatting, constructors]);
     output.extend(warnings);
     Ok(output)
 }
 
-pub fn implementations(
-    input: &Input<'_>,
-    formatter: &Ident,
-    bindings: &mut Vec<Ident>,
-) -> TokenStream {
+pub fn implementations(input: &Input<'_>, formatter: &Ident) -> TokenStream {
     let name = &input.item.ident;
     let display_uses_function = input.cases.iter().any(|case| {
         matches!(
@@ -70,8 +62,7 @@ pub fn implementations(
     } else {
         format_generics(input, &[Output::Display, Output::DisplayAlt])
     };
-    let (display_impl, type_generics, display_where) = display.split_for_impl();
-    bindings.push(formatter.clone());
+    let (_, type_generics, _) = display.split_for_impl();
     let mut max_fields = 0;
     for case in &input.cases {
         if case.variant.is_none() {
@@ -87,22 +78,12 @@ pub fn implementations(
     let field_locals: Vec<_> = (0..max_fields)
         .map(|index| binding(&input.names, &format!("__er_{index}")))
         .collect();
-    bindings.extend(field_locals.iter().cloned());
 
     if input.cases.iter().all(|case| case.formats.shared_display()) {
         let body = body::debug(input, formatter, &field_locals);
-        return quote! {
-            impl #display_impl ::core::fmt::Debug for #name #type_generics #display_where {
-                fn fmt(&self, #formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    ::core::fmt::Display::fmt(self, #formatter)
-                }
-            }
-            impl #display_impl ::core::fmt::Display for #name #type_generics #display_where {
-                fn fmt(&self, #formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                    #body
-                }
-            }
-        };
+        let er_path = &input.options.er_path;
+        let (params, bounds) = (parameters(&display), predicates(&display));
+        return quote!(#er_path::__er_derived! { fmt [#params] [#name #type_generics] [#bounds] self #formatter { #body } });
     }
 
     let debug_uses_function = input.cases.iter().any(|case| {
@@ -116,20 +97,43 @@ pub fn implementations(
     } else {
         format_generics(input, &[Output::Debug])
     };
-    let (debug_impl, _, debug_where) = debug.split_for_impl();
     let display_body = body::display(input, formatter, &field_locals);
     let debug_body = body::debug(input, formatter, &field_locals);
 
+    let er_path = &input.options.er_path;
+    let (display_params, display_bounds) = (parameters(&display), predicates(&display));
+    let (debug_params, debug_bounds) = (parameters(&debug), predicates(&debug));
     quote! {
-        impl #debug_impl ::core::fmt::Debug for #name #type_generics #debug_where {
-            fn fmt(&self, #formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                #debug_body
+        #er_path::__er_derived! { fmt_one Debug [#debug_params] [#name #type_generics] [#debug_bounds] self #formatter { #debug_body } }
+        #er_path::__er_derived! { fmt_one Display [#display_params] [#name #type_generics] [#display_bounds] self #formatter { #display_body } }
+    }
+}
+
+pub fn parameters(generics: &syn::Generics) -> TokenStream {
+    if generics.params.is_empty() {
+        return TokenStream::new();
+    }
+
+    let mut generics = generics.clone();
+    for parameter in &mut generics.params {
+        match parameter {
+            syn::GenericParam::Type(parameter) => {
+                parameter.default = None;
             }
-        }
-        impl #display_impl ::core::fmt::Display for #name #type_generics #display_where {
-            fn fmt(&self, #formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                #display_body
+            syn::GenericParam::Const(parameter) => {
+                parameter.default = None;
             }
+            syn::GenericParam::Lifetime(_) => {}
         }
     }
+    let parameters = generics.params.iter();
+    quote!(#(#parameters,)*)
+}
+
+pub fn predicates(generics: &syn::Generics) -> TokenStream {
+    let predicates = generics
+        .where_clause
+        .iter()
+        .flat_map(|clause| &clause.predicates);
+    quote!(#(#predicates,)*)
 }

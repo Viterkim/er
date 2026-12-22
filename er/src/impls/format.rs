@@ -41,16 +41,7 @@ pub fn debug_field(
     formatter: &mut Formatter<'_>,
     (name, (field, value)): (&str, (&str, &dyn Debug)),
 ) -> Result {
-    if !formatter.alternate() {
-        formatter.write_str(name)?;
-        formatter.write_str(" { ")?;
-        formatter.write_str(field)?;
-        formatter.write_str(": ")?;
-        value.fmt(formatter)?;
-        return formatter.write_str(" }");
-    }
-
-    formatter.debug_struct(name).field(field, value).finish()
+    debug_struct(formatter, name, &[(field, value)])
 }
 
 #[inline(never)]
@@ -82,15 +73,32 @@ pub fn debug_tuple_field(
     formatter: &mut Formatter<'_>,
     (name, value): (&str, &dyn Debug),
 ) -> Result {
-    if !formatter.alternate() && !name.is_empty() {
-        formatter.write_str(name)?;
-        formatter.write_str("(")?;
-        value.fmt(formatter)?;
-        return formatter.write_str(")");
-    }
-
-    formatter.debug_tuple(name).field(value).finish()
+    debug_tuple(formatter, name, &[value])
 }
+
+// A list would do, but this ends up in every single error and rustc is a lot slower with the list.
+macro_rules! few_fields {
+    ($named:ident $tuple:ident $($field:ident $value:ident),+) => {
+        #[inline(never)]
+        #[allow(clippy::too_many_arguments)]
+        pub fn $named(
+            formatter: &mut Formatter<'_>,
+            name: &str,
+            $($field: &str, $value: &dyn Debug),+
+        ) -> Result {
+            debug_struct(formatter, name, &[$(($field, $value)),+])
+        }
+
+        #[inline(never)]
+        pub fn $tuple(formatter: &mut Formatter<'_>, name: &str, $($value: &dyn Debug),+) -> Result {
+            debug_tuple(formatter, name, &[$($value),+])
+        }
+    };
+}
+few_fields!(named_1 tuple_1 a first);
+few_fields!(named_2 tuple_2 a first, b second);
+few_fields!(named_3 tuple_3 a first, b second, c third);
+few_fields!(named_4 tuple_4 a first, b second, c third, d fourth);
 
 pub struct ShortLocation<'a>(pub &'a Location<'a>);
 impl Debug for ShortLocation<'_> {

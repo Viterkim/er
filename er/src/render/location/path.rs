@@ -40,63 +40,62 @@ fn dependency_path(file: &str) -> RenderedPath<'_> {
         return RenderedPath::Plain(file);
     }
 
+    find_dependency(file).unwrap_or(RenderedPath::Plain(file))
+}
+
+/// Looks for `registry/src/index.crates.io-1949cf8c6b5b557f/` or `git/checkouts/repo-1949cf8c6b5b557f/ab12cd3/`.
+fn find_dependency(file: &str) -> Option<RenderedPath<'_>> {
     let bytes = file.as_bytes();
+
     for (dash, _) in file.match_indices('-') {
-        let end = dash + 17;
-        if !bytes.get(end).is_some_and(|&byte| is_sep(byte)) {
+        let Some((hash, [end, ..])) = bytes[dash + 1..].split_at_checked(16) else {
+            return None;
+        };
+        if !is_sep(*end) || !is_hex(hash) {
             continue;
         }
 
         let mut dirs = bytes[..dash].rsplit(|&byte| is_sep(byte));
         let name = dirs.next().unwrap_or_default();
-        let rest = &file[end + 1..];
-        match (dirs.next(), dirs.next()) {
-            (Some(b"src"), Some(b"registry")) => {
-                if is_hex(&bytes[dash + 1..end])
-                    && rest
-                        .as_bytes()
-                        .iter()
-                        .position(|&byte| is_sep(byte))
-                        .is_some_and(|sep| sep > 0 && sep + 1 < rest.len())
-                {
-                    return RenderedPath::Plain(rest);
-                }
-            }
-            (Some(b"checkouts"), Some(b"git")) if !name.is_empty() => {
-                let Some((rev, path)) = rest.split_once(['/', '\\']) else {
-                    continue;
-                };
-                if path.is_empty()
-                    || !(7..=40).contains(&rev.len())
-                    || !is_hex(rev.as_bytes())
-                    || !is_hex(&bytes[dash + 1..end])
-                {
-                    continue;
-                }
-                let repo = &file[dash - name.len()..dash];
-                if path
-                    .strip_prefix(repo)
-                    .is_some_and(|tail| tail.starts_with(['/', '\\']))
-                {
-                    return RenderedPath::Plain(path);
-                }
+        let rest = file.get(dash + 18..)?;
+        let sep = rest.bytes().position(is_sep);
 
-                return RenderedPath::Git {
-                    repo,
-                    tail: &rest[rev.len()..],
-                };
+        match (dirs.next(), dirs.next(), sep) {
+            (Some(b"src"), Some(b"registry"), Some(sep)) if sep > 0 && sep + 1 < rest.len() => {
+                return Some(RenderedPath::Plain(rest));
+            }
+            (Some(b"checkouts"), Some(b"git"), Some(sep))
+                if !name.is_empty()
+                    && sep + 1 < rest.len()
+                    && (7..=40).contains(&sep)
+                    && is_hex(&rest.as_bytes()[..sep]) =>
+            {
+                let repo = file.get(dash - name.len()..dash)?;
+                let tail = rest.get(sep..)?;
+                let path = &tail.as_bytes()[1..];
+
+                return Some(
+                    if path.starts_with(repo.as_bytes())
+                        && path.get(repo.len()).is_some_and(|&byte| is_sep(byte))
+                    {
+                        RenderedPath::Plain(tail.get(1..)?)
+                    } else {
+                        RenderedPath::Git { repo, tail }
+                    },
+                );
             }
             _ => {}
         }
     }
 
-    RenderedPath::Plain(file)
+    None
 }
 
 fn is_sep(byte: u8) -> bool {
     matches!(byte, b'/' | b'\\')
 }
 
+#[inline(never)]
 fn is_hex(bytes: &[u8]) -> bool {
     bytes
         .iter()

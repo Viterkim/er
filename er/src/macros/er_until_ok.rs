@@ -19,7 +19,6 @@ macro_rules! er_until_ok {
     ($top:expr, $results:expr $(,)?) => {{
         // The let gives back a lock from `$results` first, making your error might need it.
         let __er_gathered = $crate::er_internal::aggregate::gather_until_ok(
-            0,
             $crate::er_internal::aggregate::ErAggregateItems::er_items($results),
         );
         match __er_gathered {
@@ -32,12 +31,15 @@ macro_rules! er_until_ok {
                 // `failed` prints your errors right here, and that might need a lock `$top` still has.
                 let __er_tree = $crate::er_internal::aggregate::tree_from_branches(
                     __er_errors,
-                    $crate::er_internal::aggregate::ErBatchTop::into_batch_top($top),
+                    { use $crate::er_internal::aggregate::ErBatchTop as _; $crate::er_internal::ErNew($top).into_batch_top() },
                 );
                 $crate::er_internal::aggregate::until_ok(__er_found, __er_tree)
             }
         }
     }};
+    ($top:expr, $first:expr, $($more:expr),+ $(,)?) => {
+        ::core::compile_error!("use one list, like `er_until_ok!((), [read(path), read(backup)])`, and a tuple when your error has more fields, like `er_until_ok!((path, msg), [read(path), read(backup)])`")
+    };
     ($results:expr $(,)?) => {
         ::core::compile_error!("use `er_until_ok!((), [read(path), read(backup)])`, put the top error's fields first")
     };

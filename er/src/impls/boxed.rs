@@ -1,12 +1,11 @@
 #[cfg(not(er_unsync))]
-use crate::{ErBoxError, ErSources};
-use crate::{
-    ErBranch, ErInputMut, ErTree, ErTreeInput, ErTreeSource, IntoErBranch, IntoErTree,
-    IntoErTreeRef,
-};
+use crate::{ErBoxError, ErPrintedSubs, ErSources, ErSub, ErSubsSource};
+use crate::{ErBranch, ErInputMut, ErTree, ErTreeInput, ErTreeSource, IntoErBranch, IntoErTree};
 use crate::{ErTestError, ErTestFailure};
 use alloc::boxed::Box;
 use alloc::string::String;
+#[cfg(not(er_unsync))]
+use alloc::{string::ToString, vec::Vec};
 use core::error::Error;
 #[cfg(not(er_unsync))]
 use core::fmt;
@@ -16,10 +15,12 @@ use core::fmt;
 struct FrozenError {
     message: String,
     source: Option<Box<Self>>,
+    /// Set when the message is a whole report already.
+    printed: Option<ErPrintedSubs>,
 }
 #[cfg(not(er_unsync))]
 impl FrozenError {
-    fn new(error: &dyn Error) -> Self {
+    fn new(error: &dyn fmt::Display) -> Self {
         let mut message = String::new();
         if fmt::write(&mut message, format_args!("{error}")).is_err() {
             message.push_str("ER_FMT_FAILED");
@@ -28,6 +29,7 @@ impl FrozenError {
         Self {
             message,
             source: None,
+            printed: None,
         }
     }
 }
@@ -40,18 +42,37 @@ impl fmt::Display for FrozenError {
 #[cfg(not(er_unsync))]
 impl Error for FrozenError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
+        if let Some(printed) = &self.printed {
+            return Some(printed);
+        }
+
         self.source.as_deref().map(|error| error as &dyn Error)
     }
 }
 
 #[cfg(not(er_unsync))]
 pub(super) fn freeze(error: &(dyn Error + 'static)) -> ErBoxError {
-    let mut frozen = Box::new(FrozenError::new(error));
+    let mut frozen = Box::new(FrozenError::new(&error));
     let mut tail = &mut frozen;
 
     let mut sources = ErSources::from_root(error);
     for source in &mut sources {
-        tail = tail.source.insert(Box::new(FrozenError::new(source)));
+        if source.is::<ErPrintedSubs>() {
+            tail.printed = Some(ErPrintedSubs { items: Vec::new() });
+            break;
+        }
+        // The text of the list is for other loggers, it leaves out what's in a saved report.
+        if let Some(wrapped) = source.downcast_ref::<ErSubsSource>() {
+            let reports = wrapped.list.items.iter().map(|item| match item {
+                ErSub::Branch(branch) => branch.er_report(),
+                ErSub::Saved(saved) => saved.to_string(),
+            });
+            let reports = reports.collect::<Vec<_>>().join("\n");
+            tail.source = Some(Box::new(FrozenError::new(&reports)));
+            break;
+        }
+
+        tail = tail.source.insert(Box::new(FrozenError::new(&source)));
     }
 
     if sources.truncated {
@@ -112,6 +133,7 @@ impl<P: IntoErTree> IntoErTree for Box<P> {
     }
 }
 impl<E> ErTreeSource for Box<ErTree<E>> {}
+#[diagnostic::do_not_recommend]
 impl<E> ErTreeInput<E> for Box<ErTree<E>> {
     fn into_tree_input(self) -> ErTree<E> {
         self.into_er_tree()
@@ -120,12 +142,5 @@ impl<E> ErTreeInput<E> for Box<ErTree<E>> {
 impl<E: Error + 'static> From<Box<ErTree<E>>> for (E, String) {
     fn from(tree: Box<ErTree<E>>) -> Self {
         tree.er_split()
-    }
-}
-impl<'a, P: IntoErTreeRef<'a>> IntoErTreeRef<'a> for Box<P> {
-    type Error = P::Error;
-
-    fn into_er_tree_ref(self) -> &'a ErTree<Self::Error> {
-        (*self).into_er_tree_ref()
     }
 }

@@ -6,12 +6,10 @@ use super::{
 };
 use crate::fields::option_inner;
 use crate::names::{collect_reserved_identifiers, is_reserved_name, is_snake_case, plain};
-use proc_macro2::{TokenStream, TokenTree};
+use crate::walk::{Node, Walk, walk_generics, walk_item, walk_type};
+use proc_macro2::TokenTree;
 use std::collections::HashSet;
-use syn::{
-    Data, DeriveInput, Fields, Ident, Type, Variant,
-    visit::{self, Visit},
-};
+use syn::{Data, DeriveInput, Expr, Fields, Ident, Type, Variant};
 
 impl Field<'_> {
     pub fn printed_by_default(&self) -> bool {
@@ -276,6 +274,19 @@ impl<'a> Input<'a> {
         );
 
         if let Some(wrap) = &options.wrap {
+            let source = cases
+                .iter()
+                .flat_map(|case| &case.fields)
+                .find(|field| field.options.source.is_some());
+            if wrap.std_error
+                && let Some(field) = source
+            {
+                return Err(syn::Error::new_spanned(
+                    field.item,
+                    "drop this field and put the error below with `.er(..)`, a `std_error` Wrap's `source()` is what's below it and `.er_find()` can't see this one",
+                ));
+            }
+
             let name = match &wrap.name {
                 Some(name) => plain(name),
                 None => format!("{}Wrap", plain(&item.ident)),
@@ -311,7 +322,7 @@ impl<'a> Input<'a> {
             names: HashSet::new(),
             with_wrap: options.wrap.is_some(),
         };
-        names.visit_derive_input(item);
+        walk_item(&mut names, item);
 
         // Only the field types share a scope with the constructor arguments, defaults and format fns don't.
         let mut scope_names = ValueNames::default();
@@ -323,9 +334,9 @@ impl<'a> Input<'a> {
                 ) && !case.fields.is_empty()
             });
         if needs_scope_names {
-            scope_names.visit_generics(&item.generics);
+            walk_generics(&mut scope_names, &item.generics);
             for field in cases.iter().flat_map(|case| &case.fields) {
-                scope_names.visit_type(&field.item.ty);
+                walk_type(&mut scope_names, &field.item.ty);
             }
         }
 
@@ -340,16 +351,26 @@ impl<'a> Input<'a> {
     }
 }
 
-impl<'a> Visit<'a> for IdentifierNames {
-    fn visit_ident(&mut self, ident: &'a Ident) {
-        let text = plain(ident);
-        if is_reserved_name(&text, self.with_wrap) {
-            self.names.insert(text);
+impl<'a> Walk<'a> for IdentifierNames {
+    fn enter(&mut self, node: Node<'a>) -> bool {
+        match node {
+            Node::Ident(ident) => {
+                let text = plain(ident);
+                if is_reserved_name(&text, self.with_wrap) {
+                    self.names.insert(text);
+                }
+            }
+            Node::Tokens(tokens) => {
+                collect_reserved_identifiers(tokens.clone(), &mut self.names, self.with_wrap);
+            }
+            Node::Type(_)
+            | Node::Expr(_)
+            | Node::Macro(_)
+            | Node::TraitBound(_)
+            | Node::ConstParam(_)
+            | Node::Lifetime(_) => {}
         }
-    }
-
-    fn visit_token_stream(&mut self, tokens: &'a TokenStream) {
-        collect_reserved_identifiers(tokens.clone(), &mut self.names, self.with_wrap);
+        true
     }
 }
 
@@ -361,50 +382,43 @@ impl ValueNames {
         }
     }
 }
-
-impl<'a> Visit<'a> for ValueNames {
-    fn visit_type_macro(&mut self, _: &'a syn::TypeMacro) {
-        self.opaque = true;
-    }
-
-    fn visit_expr_macro(&mut self, _: &'a syn::ExprMacro) {
-        self.opaque = true;
-    }
-
-    fn visit_expr_path(&mut self, path: &'a syn::ExprPath) {
-        if let Some(ident) = path.path.get_ident() {
-            self.record(ident);
-        }
-
-        visit::visit_expr_path(self, path);
-    }
-
-    fn visit_const_param(&mut self, param: &'a syn::ConstParam) {
-        self.record(&param.ident);
-        visit::visit_const_param(self, param);
-    }
-
-    // A path in a generic argument parses as a type, `Buf<SIZE>` could be a const all the same.
-    fn visit_type_path(&mut self, path: &'a syn::TypePath) {
-        if path.qself.is_none()
-            && let Some(ident) = path.path.get_ident()
-        {
-            self.record(ident);
-        }
-
-        visit::visit_type_path(self, path);
-    }
-
-    fn visit_token_stream(&mut self, tokens: &'a TokenStream) {
-        let mut pending: Vec<_> = tokens.clone().into_iter().collect();
-
-        while let Some(token) = pending.pop() {
-            match token {
-                TokenTree::Ident(ident) => self.record(&ident),
-                TokenTree::Group(group) => pending.extend(group.stream()),
-                _ => {}
+impl<'a> Walk<'a> for ValueNames {
+    fn enter(&mut self, node: Node<'a>) -> bool {
+        match node {
+            Node::Macro(_) => {
+                self.opaque = true;
+                return false;
             }
+            // A path in a generic argument parses as a type, `Buf<SIZE>` could be a const all the same.
+            Node::Type(Type::Path(path)) if path.qself.is_none() => {
+                if let Some(ident) = path.path.get_ident() {
+                    self.record(ident);
+                }
+            }
+            Node::Expr(Expr::Path(path)) => {
+                if let Some(ident) = path.path.get_ident() {
+                    self.record(ident);
+                }
+            }
+            Node::ConstParam(param) => self.record(&param.ident),
+            Node::Tokens(tokens) => {
+                let mut pending: Vec<_> = tokens.clone().into_iter().collect();
+
+                while let Some(token) = pending.pop() {
+                    match token {
+                        TokenTree::Ident(ident) => self.record(&ident),
+                        TokenTree::Group(group) => pending.extend(group.stream()),
+                        _ => {}
+                    }
+                }
+            }
+            Node::Type(_)
+            | Node::Expr(_)
+            | Node::TraitBound(_)
+            | Node::Ident(_)
+            | Node::Lifetime(_) => {}
         }
+        true
     }
 }
 

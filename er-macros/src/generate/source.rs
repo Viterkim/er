@@ -8,21 +8,15 @@ use crate::{
         },
     },
     names::{binding, plain},
+    walk::walk_type,
 };
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
-use syn::{
-    Fields, GenericArgument, PathArguments, Type, parse_quote, spanned::Spanned as _,
-    visit::Visit as _,
-};
+use std::collections::HashSet;
+use syn::{Fields, GenericArgument, PathArguments, Type, parse_quote, spanned::Spanned as _};
 
-pub fn implementation(
-    input: &Input<'_>,
-    er_path: &syn::Path,
-    bindings: &mut Vec<syn::Ident>,
-) -> TokenStream {
+pub fn implementation(input: &Input<'_>, er_path: &syn::Path) -> TokenStream {
     let name = &input.item.ident;
     let mut generics = input.item.generics.clone();
     if !input.parameters.is_empty() {
@@ -46,7 +40,6 @@ pub fn implementation(
 
     let type_name = plain(name);
     let source = binding(&input.names, "__er_source");
-    bindings.push(source.clone());
 
     let source_ref = binding(&input.names, "__ErSourceRef");
     let as_dyn = quote!(#er_path::er_internal::impls::source::ErAsDynError);
@@ -56,7 +49,7 @@ pub fn implementation(
     let mut no_source = false;
 
     let mut source_cases = Vec::new();
-    let mut groups = HashMap::new();
+    let mut groups: Vec<((String, SourceMode), usize, usize)> = Vec::new();
     let multi_case = input.cases.len() > 1;
 
     for case in &input.cases {
@@ -76,9 +69,16 @@ pub fn implementation(
             .map_or(SourceMode::Normal, |source| source.mode);
         let group = if multi_case {
             bound_key(&field.item.ty).map(|key| {
-                let (first, count) = groups.entry((key, mode)).or_insert((source_cases.len(), 0));
-                *count += 1;
-                *first
+                let key = (key, mode);
+                if let Some((_, first, count)) = groups.iter_mut().find(|(other, ..)| *other == key)
+                {
+                    *count += 1;
+                    return *first;
+                }
+
+                let first = source_cases.len();
+                groups.push((key, first, 1));
+                first
             })
         } else {
             None
@@ -86,12 +86,11 @@ pub fn implementation(
         source_cases.push((case, index, field, mode, group));
     }
 
-    // Pick ties in declaration order so HashMap randomization never changes the expansion.
     let dominant_group = groups
-        .into_values()
-        .filter(|&(_, count)| count >= 2)
-        .max_by_key(|&(first, count)| (count, Reverse(first)))
-        .map(|(first, _)| first);
+        .iter()
+        .filter(|(.., count)| *count >= 2)
+        .max_by_key(|(_, first, count)| (*count, Reverse(*first)))
+        .map(|(_, first, _)| *first);
 
     let mut arms = Vec::with_capacity(source_cases.len() + usize::from(no_source));
     let mut dominant_converted = None;
@@ -148,7 +147,7 @@ pub fn implementation(
                 // `source()` returns a `'static` error, so a trait object here has to be `'static` too.
                 let mut types = Vec::new();
                 let mut bounds = FormatBounds::new(&type_name, &input.parameters, &mut types, true);
-                bounds.visit_type(&ty);
+                walk_type(&mut bounds, &ty);
                 bounds.uses_parameters.then(|| quote!('static))
             } else if matches!(&ty, Type::Path(path) if path.qself.is_none()
                 && (is_self_path(&path.path, &type_name) || is_qualified_self(&path.path, &type_name)))
@@ -158,7 +157,7 @@ pub fn implementation(
                 let mut types = Vec::new();
                 let mut bounds =
                     FormatBounds::new(&type_name, &input.parameters, &mut types, false);
-                bounds.visit_type(&ty);
+                walk_type(&mut bounds, &ty);
                 bounds.uses_parameters.then(|| quote!(#as_dyn + 'static))
             };
             if let Some(bound) = bound
@@ -359,7 +358,7 @@ pub fn value(
         let type_name = plain(&input.item.ident);
         let mut types = Vec::new();
         let mut bounds = FormatBounds::new(&type_name, &input.parameters, &mut types, true);
-        bounds.visit_type(ty);
+        walk_type(&mut bounds, ty);
         if !bounds.uses_parameters {
             return (
                 target,

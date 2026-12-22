@@ -73,7 +73,7 @@ pub fn long_lines() -> fmt::Result {
     assert!(report.starts_with(&expected));
 
     let mut lines = Vec::new();
-    tree.for_each_line(|l| lines.push(l.to_owned()))?;
+    tree.for_each_line(|l| lines.push(l.to_owned()));
 
     assert_eq!(lines, [report]);
 

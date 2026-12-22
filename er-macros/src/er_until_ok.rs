@@ -17,7 +17,7 @@ pub fn expand(
     let errors = bind("err");
     let tree = bind("tree");
     let attempt = bind("attempt");
-    let shield = shield_bindings([&found, &errors, &tree, &attempt]);
+    let shield = shield_bindings(&[&found, &errors, &tree, &attempt]);
 
     // Growing on the second failure is slow, and most lists don't get further than a few.
     let reserve = results.len().min(4);
@@ -50,8 +50,6 @@ pub fn expand(
     });
 
     quote! {{
-        use #er_path::er_internal::ErWrappedFallback as _;
-
         #shield
         let mut #errors = ::core::default::Default::default();
         let #found = ::core::option::Option::None;
@@ -65,7 +63,7 @@ pub fn expand(
                 // `failed` prints your errors right here, and that might need a lock the top still has.
                 let #tree = #er_path::er_internal::aggregate::tree_from_branches(
                     #errors,
-                    #er_path::er_internal::aggregate::ErBatchTop::into_batch_top(#top),
+                    { use #er_path::er_internal::aggregate::ErBatchTop as _; #er_path::er_internal::ErNew(#top).into_batch_top() },
                 );
                 #er_path::er_internal::aggregate::until_ok(#found, #tree)
             }

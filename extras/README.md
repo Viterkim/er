@@ -14,7 +14,7 @@ Just Er
 cargo run --release --bin calls
 ```
 
-How long it takes to compile 10, 100 and 500 error types with Er, thiserror and SNAFU
+How long it takes to compile 10, 100, 500 and 5000 error types with Er, thiserror and SNAFU
 
 ```sh
 cargo run --release --bin compile

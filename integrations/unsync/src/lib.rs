@@ -54,6 +54,7 @@ pub mod tests {
     use super::*;
     use alloc::{boxed::Box, string::String, vec::Vec};
     use core::{error::Error, fmt};
+    use er::er_internal::ErFields;
 
     #[test]
     pub fn chain() {
@@ -137,7 +138,7 @@ pub mod tests {
         fn check<Input, E>(make: impl Fn() -> E, device: &Rc<RefCell<Device>>)
         where
             E: IntoErBranch<Input, Error = E>
-                + ErErrorContextExt<er::er_internal::ErFields, Input>
+                + ErErrorContextExt<ErFields, Input>
                 + ErErrorExt<Input>
                 + fmt::Display,
         {

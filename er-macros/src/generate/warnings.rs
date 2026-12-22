@@ -1,11 +1,9 @@
 use crate::input::{Field, Input};
 use crate::names::plain;
+use crate::walk::{Node, Walk, walk_segment, walk_type};
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens as _, quote_spanned};
-use syn::{
-    spanned::Spanned as _,
-    visit::{self, Visit},
-};
+use syn::{Type, spanned::Spanned as _};
 
 const TREES: [&str; 2] = ["ErTree", "ErSharedTree"];
 
@@ -46,13 +44,17 @@ fn span(field: &Field<'_>) -> Span {
 }
 
 pub fn allows_deprecated(attrs: &[syn::Attribute]) -> bool {
+    allows(attrs, "deprecated") || allows(attrs, "warnings")
+}
+
+pub fn allows(attrs: &[syn::Attribute], lint: &str) -> bool {
     attrs.iter().any(|attr| {
         (attr.path().is_ident("allow") || attr.path().is_ident("expect"))
             && attr
                 .meta
                 .to_token_stream()
                 .into_iter()
-                .any(|token| holds_ident(token, &["deprecated", "warnings"]))
+                .any(|token| holds_ident(token, lint))
     })
 }
 
@@ -61,7 +63,7 @@ fn holds_tree(ty: &syn::Type, er_path: &syn::Path) -> bool {
         found: false,
         er_path,
     };
-    stored.visit_type(ty);
+    walk_type(&mut stored, ty);
     stored.found
 }
 
@@ -69,58 +71,57 @@ struct StoredTree<'a> {
     found: bool,
     er_path: &'a syn::Path,
 }
-impl<'ast> Visit<'ast> for StoredTree<'_> {
-    fn visit_type_fn_ptr(&mut self, _: &'ast syn::TypeFnPtr) {}
+impl<'a> Walk<'a> for StoredTree<'_> {
+    fn enter(&mut self, node: Node<'a>) -> bool {
+        match node {
+            Node::Type(Type::FnPtr(_)) | Node::Expr(_) => false,
+            Node::Type(Type::Path(ty)) => {
+                let Some(segment) = ty.path.segments.last() else {
+                    return true;
+                };
+                // Don't flag projections like `<ErTree<E> as Trait<ErTree<E>>>::Item`, only inspect the associated item.
+                if ty.qself.is_some() {
+                    walk_segment(self, segment);
+                    return false;
+                }
 
-    fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
-        // Don't flag projections like `<ErTree<E> as Trait<ErTree<E>>>::Item`, only inspect the associated item.
-        if ty.qself.is_some() {
-            if let Some(segment) = ty.path.segments.last() {
-                visit::visit_path_segment(self, segment);
+                let name = plain(&segment.ident);
+                if name == "PhantomData" {
+                    return false;
+                }
+                let known_er = ty.path.segments.len() == 1
+                    || (ty.path.segments.len() == self.er_path.segments.len() + 1
+                        && ty
+                            .path
+                            .segments
+                            .iter()
+                            .zip(&self.er_path.segments)
+                            .all(|(left, right)| plain(&left.ident) == plain(&right.ident)));
+                if known_er && TREES.contains(&name.as_str()) {
+                    self.found = true;
+                }
+                true
             }
-            return;
+            Node::TraitBound(bound) => !bound.path.segments.last().is_some_and(|segment| {
+                matches!(plain(&segment.ident).as_str(), "Fn" | "FnMut" | "FnOnce")
+            }),
+            Node::Type(_)
+            | Node::Macro(_)
+            | Node::ConstParam(_)
+            | Node::Ident(_)
+            | Node::Lifetime(_)
+            | Node::Tokens(_) => true,
         }
-        if let Some(segment) = ty.path.segments.last() {
-            let name = plain(&segment.ident);
-            if name == "PhantomData" {
-                return;
-            }
-            let known_er = ty.path.segments.len() == 1
-                || (ty.path.segments.len() == self.er_path.segments.len() + 1
-                    && ty
-                        .path
-                        .segments
-                        .iter()
-                        .zip(&self.er_path.segments)
-                        .all(|(left, right)| plain(&left.ident) == plain(&right.ident)));
-            if known_er && TREES.contains(&name.as_str()) {
-                self.found = true;
-            }
-        }
-
-        visit::visit_type_path(self, ty);
     }
-
-    fn visit_trait_bound(&mut self, bound: &'ast syn::TraitBound) {
-        if bound.path.segments.last().is_some_and(|segment| {
-            matches!(plain(&segment.ident).as_str(), "Fn" | "FnMut" | "FnOnce")
-        }) {
-            return;
-        }
-
-        visit::visit_trait_bound(self, bound);
-    }
-
-    fn visit_expr(&mut self, _: &'ast syn::Expr) {}
 }
 
-fn holds_ident(token: TokenTree, names: &[&str]) -> bool {
+fn holds_ident(token: TokenTree, name: &str) -> bool {
     match token {
-        TokenTree::Ident(ident) => names.iter().any(|name| ident == name),
+        TokenTree::Ident(ident) => ident == name,
         TokenTree::Group(group) => group
             .stream()
             .into_iter()
-            .any(|token| holds_ident(token, names)),
+            .any(|token| holds_ident(token, name)),
         _ => false,
     }
 }

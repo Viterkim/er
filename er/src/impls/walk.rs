@@ -1,21 +1,23 @@
 use crate::impls::branch::shared_address;
 use crate::walk::{
-    ErBranches, ErEvents, MAX_SOURCE_HOPS, PendingBranches, PendingError, Seen, SharedExpansions,
+    Addresses, ErBranches, ErEvents, MAX_SOURCE_HOPS, PendingBranches, PendingError, Seen,
+    SharedExpansions,
 };
 use crate::{
-    ErBranch, ErEntry, ErEntryKind, ErFindAll, ErLevel, ErSaved, ErSources, ErSrcLocation, ErSub,
-    ErWalkItem, ErWalkTree,
+    ErBranch, ErEntry, ErEntryKind, ErFindAll, ErLevel, ErPrintedSubs, ErSaved, ErSources,
+    ErSrcLocation, ErSub, ErSubsSource, ErWalkItem, ErWalkTree,
 };
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 use core::{error::Error, fmt, marker::PhantomData, mem, ptr};
 
 const MAX_SHARED_REPEATS: usize = 256;
 
 impl SharedExpansions {
     fn omit_children(&mut self, branch: &ErBranch) -> bool {
-        let Some(address) = shared_address(branch) else {
-            return false;
-        };
+        shared_address(branch).is_some_and(|address| self.omit(address))
+    }
+
+    fn omit(&mut self, address: usize) -> bool {
         if self.seen.insert(address) {
             return false;
         }
@@ -49,13 +51,43 @@ impl Seen {
                 if *first == address {
                     return false;
                 }
-                let mut set = BTreeSet::new();
+                let mut set = Addresses::default();
                 set.insert(*first);
                 set.insert(address);
                 *self = Self::Many(set);
                 true
             }
             Self::Many(set) => set.insert(address),
+        }
+    }
+}
+
+impl Addresses {
+    fn insert(&mut self, address: usize) -> bool {
+        if self.used * 2 >= self.slots.len() {
+            let size = (self.slots.len() * 2).max(16);
+            let old = mem::replace(&mut self.slots, alloc::vec![0; size]);
+            self.used = 0;
+
+            for address in old.into_iter().filter(|&address| address != 0) {
+                self.insert(address);
+            }
+        }
+
+        // The low bits are always 0, allocations are aligned.
+        let mask = self.slots.len() - 1;
+        let mut index = (address >> 4) ^ (address >> 12);
+        loop {
+            let slot = &mut self.slots[index & mask];
+            if *slot == address {
+                return false;
+            }
+            if *slot == 0 {
+                *slot = address;
+                self.used += 1;
+                return true;
+            }
+            index += 1;
         }
     }
 }
@@ -141,6 +173,67 @@ impl<'a> ErEvents<'a> {
         Self::from_level(error, ErLevel::new(sub), location)
     }
 
+    /// The source we go on with, unless it's the list of a std_error Wrap. Then what's in there comes next.
+    // Asked here and not next to `error.source()`, or every error without a source pays for it.
+    #[inline(always)]
+    fn take_next_error(&mut self) -> Option<PendingError<'a>> {
+        let next = self.next_error.take()?;
+        if let Some(parent) = next.parent
+            && let Some(items) = wrapped_subs(next.error)
+        {
+            let repeated = self.open_wrapped(items, next.error, parent, next.depth);
+            return repeated.then_some(PendingError {
+                error: &SharedChildren,
+                ..next
+            });
+        }
+
+        Some(next)
+    }
+
+    /// True if these were shown too often already, an ErSharedTree<Wrap> can double the report at every level too.
+    #[cold]
+    fn open_wrapped(
+        &mut self,
+        items: &'a [ErSub],
+        source: &'a (dyn Error + 'static),
+        parent: usize,
+        depth: usize,
+    ) -> bool {
+        // The text of that Wrap already has them.
+        if source.is::<ErPrintedSubs>() {
+            return false;
+        }
+        if self.shared.omit(items.as_ptr().addr()) {
+            return true;
+        }
+
+        let level = &mut self.branches;
+        if level.parent == parent && level.siblings.frozen.is_empty() {
+            // One list with what got added next to it, so only the very last one gets the last corner.
+            level.siblings.frozen = items;
+            return false;
+        }
+
+        let next = PendingBranches {
+            siblings: ErLevel::new(items),
+            parent,
+            depth,
+        };
+        let rest = mem::replace(level, next);
+        if !rest.siblings.is_empty() {
+            self.pending.push(rest);
+        }
+
+        false
+    }
+
+    fn last_sibling(&self) -> bool {
+        self.pending
+            .last()
+            .is_none_or(|next| next.parent != self.branches.parent)
+    }
+
     // Inlined so a report can skip the parts of ErEntry it doesn't print.
     #[inline(always)]
     pub(crate) fn next_report_row(&mut self) -> Option<ErWalkItem<'a>> {
@@ -154,9 +247,12 @@ impl<'a> ErEvents<'a> {
                     self.branches.siblings = siblings;
                     let depth = self.branches.depth;
 
+                    let mut src_location = branch.src_location;
                     let mut source_truncated = false;
                     if let Some(source) = error.source() {
-                        if same_error(source, error) {
+                        if prints_report(source) {
+                            src_location = None;
+                        } else if same_error(source, error) {
                             source_truncated = true;
                         } else {
                             self.next_error = Some(PendingError {
@@ -177,8 +273,8 @@ impl<'a> ErEvents<'a> {
                         index,
                         parent: Some(self.branches.parent),
                         depth,
-                        is_last,
-                        src_location: branch.src_location,
+                        is_last: is_last && self.last_sibling(),
+                        src_location,
                         source_truncated,
                     }));
                 }
@@ -192,16 +288,20 @@ impl<'a> Iterator for ErEvents<'a> {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         let level = self.branches.siblings;
+        // A source can be the list of a std_error Wrap, and that has no row of its own.
+        let root = self.next_error.is_some_and(|next| next.parent.is_none());
         let known = level.frozen.len()
             + level.local.len()
-            + usize::from(self.next_error.is_some())
+            + usize::from(root)
             + usize::from(self.shared.show_marker);
-        (known, (known == 0 && self.pending.is_empty()).then_some(0))
+
+        let done = known == 0 && self.next_error.is_none() && self.pending.is_empty();
+        (known, done.then_some(0))
     }
 
     fn next(&mut self) -> Option<Self::Item> {
         let index = self.next_index;
-        let (mut entry, has_sub, hops, checkpoint) = if let Some(next) = self.next_error.take() {
+        let (mut entry, has_sub, hops, checkpoint) = if let Some(next) = self.take_next_error() {
             let root = next.parent.is_none();
             let entry = ErEntry {
                 error: next.error,
@@ -241,7 +341,8 @@ impl<'a> Iterator for ErEvents<'a> {
                 self.branches = self.pending.pop()?;
             }
 
-            let (item, is_last) = self.branches.siblings.pop_front_with_last()?;
+            let (item, end) = self.branches.siblings.pop_front_with_last()?;
+            let is_last = end && self.last_sibling();
 
             let parent = self.branches.parent;
             let depth = self.branches.depth;
@@ -270,7 +371,7 @@ impl<'a> Iterator for ErEvents<'a> {
                     depth: depth + 1,
                 };
                 let rest = mem::replace(&mut self.branches, next);
-                if !is_last {
+                if !end {
                     self.pending.push(rest);
                 }
             }
@@ -297,7 +398,9 @@ impl<'a> Iterator for ErEvents<'a> {
             } else {
                 checkpoint
             };
-            if hops == 0 || same_error(error, checkpoint) {
+            if prints_report(error) {
+                entry.src_location = None;
+            } else if hops == 0 || same_error(error, checkpoint) {
                 entry.source_truncated = true;
             } else {
                 self.next_error = Some(PendingError {
@@ -325,15 +428,50 @@ impl<'a> ErBranches<'a> {
         Self {
             branches,
             pending: Vec::new(),
-            seen: None,
+            seen: Seen::default(),
+            repeats_left: MAX_SHARED_REPEATS,
         }
     }
 
     #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
     pub(crate) fn once(sub: &'a [ErSub]) -> Self {
         Self {
-            seen: Some(Seen::default()),
+            repeats_left: 0,
             ..Self::new(sub)
+        }
+    }
+
+    /// Continue with what a std_error Wrap in this error's sources has below it.
+    #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
+    pub(crate) fn open_sources(&mut self, error: &'a (dyn Error + 'static)) {
+        if let Some(items) = ErSources::from_root(error).find_map(wrapped_subs) {
+            self.open_wrapped(items);
+        }
+    }
+
+    fn open_wrapped(&mut self, items: &'a [ErSub]) {
+        // Every empty list has the same address.
+        if !items.is_empty() && !self.omit(items.as_ptr().addr()) {
+            self.open(ErLevel::new(items));
+        }
+    }
+
+    fn omit(&mut self, address: usize) -> bool {
+        if self.seen.insert(address) {
+            return false;
+        }
+
+        if self.repeats_left == 0 {
+            return true;
+        }
+        self.repeats_left -= 1;
+        false
+    }
+
+    fn open(&mut self, level: ErLevel<'a>) {
+        let rest = mem::replace(&mut self.branches, level);
+        if !rest.is_empty() {
+            self.pending.push(rest);
         }
     }
 
@@ -350,17 +488,13 @@ impl<'a> ErBranches<'a> {
         };
 
         let (error, mut below) = branch.stored_view();
-        if let Some(seen) = &mut self.seen
-            && !below.frozen.is_empty()
-            && shared_address(branch).is_some_and(|address| !seen.insert(address))
+        if !below.frozen.is_empty()
+            && shared_address(branch).is_some_and(|address| self.omit(address))
         {
             below.frozen = &[];
         }
         if !below.is_empty() {
-            let rest = mem::replace(&mut self.branches, below);
-            if !rest.is_empty() {
-                self.pending.push(rest);
-            }
+            self.open(below);
         }
 
         Some(select(branch, error))
@@ -448,7 +582,7 @@ impl<'a, T> ErFindAll<'a, T> {
     pub(crate) fn first_level(level: ErLevel<'a>) -> Self {
         Self {
             branches: ErBranches {
-                seen: Some(Seen::default()),
+                repeats_left: 0,
                 ..ErBranches::from_level(level)
             },
             ..Self::below(&[])
@@ -477,13 +611,46 @@ impl<'a, T: Error + 'static> Iterator for ErFindAll<'a, T> {
                 }
             }
 
-            if let Some(found) = self.sources.find_map(<dyn Error>::downcast_ref::<T>) {
-                return Some(found);
+            while let Some(source) = self.sources.next() {
+                if let Some(items) = wrapped_subs(source) {
+                    self.branches.open_wrapped(items);
+                    self.sources = ErSources::new(None);
+                } else if let Some(found) = source.downcast_ref::<T>() {
+                    return Some(found);
+                }
             }
 
             self.current = Some(self.branches.next_with(|_, error| error)?);
         }
     }
+}
+
+/// The list, if this `source()` came from a std_error Wrap.
+// Asking for the type is a call for each one, the size is right there and rules out almost every source.
+#[inline(always)]
+pub fn wrapped_subs<'a>(source: &'a (dyn Error + 'static)) -> Option<&'a [ErSub]> {
+    if size_of_val(source) != size_of::<ErSubsSource>() {
+        return None;
+    }
+
+    subs_in(source)
+}
+
+#[cold]
+#[inline(never)]
+fn subs_in<'a>(source: &'a (dyn Error + 'static)) -> Option<&'a [ErSub]> {
+    let list = match source.downcast_ref::<ErSubsSource>() {
+        Some(source) => &source.list,
+        None => source.downcast_ref::<ErPrintedSubs>()?,
+    };
+
+    Some(&list.items)
+}
+
+/// This error's text is a whole report, so a line behind it would be on the last error in there.
+#[inline(always)]
+pub fn prints_report(source: &(dyn Error + 'static)) -> bool {
+    size_of_val(source) == size_of::<ErPrintedSubs>() && source.is::<ErPrintedSubs>()
 }
 
 // Address and vtable, a first field can share its parent's address. The hop cap catches a duplicated vtable.

@@ -7,10 +7,12 @@ error[E0283]: type annotations needed for `Result<(), _>`
   |                                   type must be known at this point
   |                                   required by a bound introduced by this call
   |
-  = note: multiple `impl`s satisfying `(i32, er::er_internal::ErReady): er::er_internal::ErBailValue<std::fmt::Error, _, _>` found in the `er` crate:
-          - impl<E> er::er_internal::ErBailValue<E, (E, String), er::er_internal::ErReady> for (i32, er::er_internal::ErReady)
+  = note: multiple `impl`s satisfying `i32: er::er_internal::ErBailValue<std::fmt::Error, _, _>` found in the `er` crate:
+          - impl<E> er::er_internal::ErBailValue<E, (E, String), er::er_internal::ErReady> for i32
             where E: std::error::Error, E: 'static;
-          - impl<E> er::er_internal::ErBailValue<E, ErTree<E>, er::er_internal::ErReady> for (i32, er::er_internal::ErReady)
+          - impl<E> er::er_internal::ErBailValue<E, ErSharedTree<E>, er::er_internal::ErReady> for i32
+            where E: std::error::Error, E: 'static;
+          - impl<E> er::er_internal::ErBailValue<E, ErTree<E>, er::er_internal::ErReady> for i32
             where E: std::error::Error, E: 'static;
 help: try giving this closure an explicit return type
   |

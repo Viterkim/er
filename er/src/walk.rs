@@ -1,6 +1,6 @@
 use crate::types::ErSrcLocation;
 use crate::{ErLevel, ErSaved};
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::vec::Vec;
 use core::error::Error;
 use core::marker::PhantomData;
 
@@ -87,7 +87,15 @@ pub(crate) enum Seen {
     #[default]
     Empty,
     One(usize),
-    Many(BTreeSet<usize>),
+    Many(Addresses),
+}
+
+/// A tiny hash set. A `BTreeSet` was 3 KB in every program, for the few that share a tree.
+#[derive(Clone, Default)]
+pub(crate) struct Addresses {
+    /// 0 is a free slot.
+    pub slots: Vec<usize>,
+    pub used: usize,
 }
 
 /// Sub errors, in tree order. Excludes the root and native sources.
@@ -96,7 +104,9 @@ pub(crate) enum Seen {
 pub(crate) struct ErBranches<'a> {
     pub(crate) branches: ErLevel<'a>,
     pub(crate) pending: Vec<ErLevel<'a>>,
-    pub(crate) seen: Option<Seen>,
+    pub(crate) seen: Seen,
+    /// How many times a shared tree can come back with everything below it.
+    pub(crate) repeats_left: usize,
 }
 
 /// Walk a native `Error::source()` chain (capped at 256 hops or a loop).

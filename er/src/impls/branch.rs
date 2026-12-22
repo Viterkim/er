@@ -1,18 +1,17 @@
-use crate::ErBoxedInput;
 use crate::aggregate::ErAggregateItems;
 #[cfg(not(er_unsync))]
 use crate::impls::boxed::freeze;
-use crate::impls::saved;
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 use crate::impls::shared_tree::ErSharedBranch;
+use crate::impls::walk::wrapped_subs;
+use crate::impls::{presentation::report::render_level, saved};
 use crate::internal::caller_location;
 use crate::{ErAllItem, ErSaveInput, aggregate};
 use crate::{
-    ErBoxError, ErBranch, ErFindAll, ErInput, ErInputMut, ErLevel, ErSaved, ErSources, ErSub,
-    ErValue, ErValueStorage, ErWalkTree, IntoErBranch,
+    ErBoxError, ErBoxedInput, ErBranch, ErFindAll, ErInput, ErInputMut, ErLevel, ErSaved,
+    ErSnapshot, ErSources, ErSub, ErValue, ErValueStorage, ErWalkTree, IntoErBranch,
 };
-use alloc::boxed::Box;
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{
     error::Error,
     fmt,
@@ -210,6 +209,18 @@ impl ErBranch {
         level.frozen.iter().chain(level.local)
     }
 
+    /// The whole report as text.
+    #[must_use]
+    pub fn er_report(&self) -> String {
+        let (error, level) = self.stored_view();
+        render_level(error, level, &[], self.src_location)
+    }
+
+    /// Save the messages and source structure.
+    pub fn er_snapshot(&self) -> ErSnapshot {
+        ErSnapshot::from_events(self.er_walk_tree().0)
+    }
+
     /// Walk this branch in report order, including native sources and saved reports.
     pub fn er_walk_tree(&self) -> ErWalkTree<'_> {
         let (error, level) = self.stored_view();
@@ -239,7 +250,7 @@ impl ErBranch {
     pub fn er_find<T: Error + 'static>(&self) -> Option<&T> {
         let (error, branches) = self.stored_view();
 
-        find_here::<T>(error).or_else(|| find_below(branches))
+        find(error, branches)
     }
 
     /// Finds all the instances of an error type, for when you have duplicates.
@@ -267,9 +278,29 @@ pub fn shared_address(branch: &ErBranch) -> Option<usize> {
     }
 }
 
-/// The first `T` in these branches or below them.
-pub fn find_below<T: Error + 'static>(mut level: ErLevel<'_>) -> Option<&T> {
+/// The first `T` in this error or below it.
+pub fn find<'a, T: Error + 'static>(
+    mut error: &'a (dyn Error + 'static),
+    mut level: ErLevel<'a>,
+) -> Option<&'a T> {
     loop {
+        if let Some(found) = error.downcast_ref::<T>() {
+            return Some(found);
+        }
+
+        for source in ErSources::from_root(error) {
+            if let Some(found) = source.downcast_ref::<T>() {
+                return Some(found);
+            }
+            if let Some(items) = wrapped_subs(source) {
+                let found = ErFindAll::first_level(ErLevel::new(items)).next();
+                if found.is_some() {
+                    return found;
+                }
+                break;
+            }
+        }
+
         let branch = match (level.frozen, level.local) {
             ([], []) => return None,
             ([], [only]) | ([only], []) => only.as_branch()?,
@@ -283,18 +314,8 @@ pub fn find_below<T: Error + 'static>(mut level: ErLevel<'_>) -> Option<&T> {
             }
         };
 
-        let (error, below) = branch.stored_view();
-        if let Some(found) = find_here::<T>(error) {
-            return Some(found);
-        }
-        level = below;
+        (error, level) = branch.stored_view();
     }
-}
-
-pub fn find_here<'a, T: Error + 'static>(error: &'a (dyn Error + 'static)) -> Option<&'a T> {
-    error
-        .downcast_ref::<T>()
-        .or_else(|| ErSources::from_root(error).find_map(<dyn Error>::downcast_ref::<T>))
 }
 impl Drop for ErBranch {
     #[inline(always)]
@@ -353,6 +374,7 @@ impl IntoErBranch for ErBranch {
     }
 }
 
+#[diagnostic::do_not_recommend]
 impl<E: IntoErBranch<Input>, Input> ErInput<Input> for E {
     const PLAIN: bool = E::PLAIN;
     const UNLOCKS: bool = E::UNLOCKS;
@@ -386,7 +408,7 @@ macro_rules! boxed_input {
                 #[cfg(not(er_unsync))]
                 let error = freeze(&*self);
 
-                error.into_er_branch()
+                ErBranch::at_caller(error)
             }
         }
         impl ErInputMut<ErBoxedInput> for Box<dyn Error $($bounds)*> {
@@ -403,6 +425,7 @@ boxed_input!(+ Send + Sync);
 boxed_input!(+ Send);
 boxed_input!(+ Sync);
 
+#[diagnostic::do_not_recommend]
 impl<E: Into<ErBoxError>> IntoErBranch for E {
     const PLAIN: bool = true;
     type Error = E;

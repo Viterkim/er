@@ -52,10 +52,11 @@ error[E0277]: the trait bound `str: LowerHex` is not satisfied
            and $N others
    = note: required for `&str` to implement `LowerHex`
 note: required for `GenericField<&str>` to implement `std::fmt::Display`
-  --> tests/fail/format_requirements.rs:16:12
+  --> tests/fail/format_requirements.rs:14:10
    |
 14 | #[derive(Er)]
-   |          -- type parameter would need to implement `std::fmt::Display`
+   |          ^^ unsatisfied trait bound introduced here
 15 | #[er(fmt = "{value:x}")]
 16 | pub struct GenericField<T> { pub value: T }
    |            ^^^^^^^^^^^^^^^
+   = note: this error originates in the macro `$crate::format_args_nl` which comes from the expansion of the derive macro `Er` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -88,35 +88,45 @@ fn rounds<E>(
     }))
 }
 
+#[derive(Er)]
+pub struct WriteErrorsErr {
+    pub library: Library,
+}
+fn write_errors(errors: usize) -> ErResult<(), WriteErrorsErr> {
+    for library in Library::ALL {
+        let file = library.folder().join("src/lib.rs");
+        write(&file, &source(library, errors)).er(library)?;
+    }
+
+    Ok(())
+}
+
 fn main() -> ErMain {
     for library in Library::ALL {
         prepare(library).er(())?;
-        write(&library.folder().join("src/lib.rs"), &source(library, 10)).er(())?;
     }
 
-    let mut times = rounds(3, cold).er(())?;
-    times.sort_by_key(|(_, time)| *time);
+    for errors in [10, 50] {
+        write_errors(errors).er(())?;
 
-    println!("\nCold build (deps + 10 errors):");
-    for (library, time) in times {
-        println!("{:10} {time:5} ms", library.name());
-    }
+        let mut times = rounds(3, cold).er(())?;
+        times.sort_by_key(|(_, time)| *time);
 
-    for errors in [10, 100, 500] {
-        for library in Library::ALL {
-            write(
-                &library.folder().join("src/lib.rs"),
-                &source(library, errors),
-            )
-            .er(())?;
+        println!("\nCold build (deps + {errors} errors):");
+        for (library, time) in times {
+            println!("{:10} {time:5} ms", library.name());
         }
+    }
+
+    for (errors, count) in [(10, 5), (100, 5), (500, 5), (5000, 3)] {
+        write_errors(errors).er(())?;
 
         for command in ["check", "build"] {
             rounds(1, |library| warm(library, command)).er(())?;
         }
 
-        let checks = rounds(5, |library| warm(library, "check")).er(())?;
-        let builds = rounds(5, |library| warm(library, "build")).er(())?;
+        let checks = rounds(count, |library| warm(library, "check")).er(())?;
+        let builds = rounds(count, |library| warm(library, "build")).er(())?;
         let mut times: Vec<_> = checks.into_iter().zip(builds).collect();
         times.sort_by_key(|((_, check), _)| *check);
 

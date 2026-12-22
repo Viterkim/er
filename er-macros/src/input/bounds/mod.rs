@@ -1,14 +1,16 @@
 pub mod impls;
 
+use self::impls::mentions;
 use super::{
     Input,
     attrs::FieldMode,
     format::{FormatBody, FormatTrait, Output},
 };
 use crate::names::plain;
+use crate::walk::walk_type;
 use quote::ToTokens as _;
 use std::collections::HashSet;
-use syn::{Generics, Member, Type, parse_quote, visit::Visit as _};
+use syn::{Generics, Member, Type, WherePredicate, parse_quote};
 
 pub struct FormatBounds<'a, 'out> {
     pub name: &'a str,
@@ -36,7 +38,7 @@ pub fn bound_key(ty: &Type) -> Option<String> {
     }
 
     let mut syntax = BoundSyntax { opaque: false };
-    syntax.visit_type(ty);
+    walk_type(&mut syntax, ty);
 
     (!syntax.opaque).then(|| ty.to_token_stream().to_string())
 }
@@ -46,14 +48,48 @@ pub fn lifetime_name(lifetime: &syn::Lifetime) -> String {
     format!("'{}", plain(&lifetime.ident))
 }
 
+// `&T` prints when `T` does. With both `&'a T: Debug` and `&'b T: Debug` rustc can't pick one and you get E0283.
+// Not with one lifetime, somebody can have a `where &'a T: Debug` without a `T: Debug`.
+fn behind_references(ty: &Type) -> &Type {
+    let mut inner = ty;
+    while let Type::Reference(reference) = inner {
+        inner = &reference.elem;
+    }
+
+    // A `dyn Trait` behind a reference gets its lifetime from it.
+    match inner {
+        Type::Path(_) => inner,
+        _ => ty,
+    }
+}
+
 pub fn format_generics(input: &Input<'_>, outputs: &[Output]) -> Generics {
     let mut generics = input.item.generics.clone();
-    if input.parameters.is_empty() {
+
+    // `&'a str: Debug, &'b str: Debug` looks fine, but rustc can't pick one and gives you E0283. It knows both without
+    // us, unless the where clause has something like `&'a str: Parse`.
+    let (lifetimes, mut parameters): (HashSet<_>, HashSet<_>) = input
+        .parameters
+        .iter()
+        .cloned()
+        .partition(|name| name.starts_with('\''));
+    let one_lifetime = lifetimes.len() < 2;
+    let bounds_a_borrow = |predicate: &WherePredicate| match predicate {
+        WherePredicate::Type(on) => mentions(&on.bounded_ty.to_token_stream(), &lifetimes),
+        _ => false,
+    };
+    if let Some(clause) = &generics.where_clause
+        && clause.predicates.iter().any(bounds_a_borrow)
+    {
+        parameters.extend(lifetimes);
+    }
+
+    if parameters.is_empty() {
         return generics;
     }
 
-    let mut seen = HashSet::new();
-    let mut seen_fields = HashSet::new();
+    let mut seen = Vec::new();
+    let mut seen_fields = Vec::new();
     let name = plain(&input.item.ident);
 
     for case in &input.cases {
@@ -86,13 +122,15 @@ pub fn format_generics(input: &Input<'_>, outputs: &[Output]) -> Generics {
                 continue;
             }
 
-            if !seen_fields.insert((ty as *const Type, format)) {
+            let field = (ty as *const Type, format);
+            if seen_fields.contains(&field) {
                 continue;
             }
+            seen_fields.push(field);
 
             let mut types = Vec::new();
-            let mut bounds = FormatBounds::new(&name, &input.parameters, &mut types, false);
-            bounds.visit_type(ty);
+            let mut bounds = FormatBounds::new(&name, &parameters, &mut types, false);
+            walk_type(&mut bounds, ty);
 
             // A Display template like `{children:?}` needs the bounds from Self's Debug impl too.
             if bounds.recursive
@@ -109,11 +147,22 @@ pub fn format_generics(input: &Input<'_>, outputs: &[Output]) -> Generics {
             }
 
             for ty in types {
-                if bound_key(ty).is_none_or(|key| seen.insert((key, format))) {
-                    let format = format.ident();
-                    let predicate = parse_quote!(#ty: ::core::fmt::#format);
-                    generics.make_where_clause().predicates.push(predicate);
+                let ty = if one_lifetime || format == FormatTrait::Pointer {
+                    ty
+                } else {
+                    behind_references(ty)
+                };
+                if let Some(key) = bound_key(ty) {
+                    let key = (key, format);
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    seen.push(key);
                 }
+
+                let format = format.ident();
+                let predicate = parse_quote!(#ty: ::core::fmt::#format);
+                generics.make_where_clause().predicates.push(predicate);
             }
         }
     }

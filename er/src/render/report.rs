@@ -2,7 +2,7 @@ pub use super::ReportEntry;
 
 use super::location::Locations;
 use super::{Gutter, LineWriter};
-use crate::impls::walk::same_error;
+use crate::impls::walk::{prints_report, same_error};
 use crate::walk::ErEvents;
 use crate::{ErLevel, ErSaved, ErSrcLocation, ErWalkItem};
 use core::{error::Error, fmt};
@@ -79,8 +79,11 @@ pub(crate) fn write_report<W: fmt::Write + ?Sized>(
     let mut events = if sub.is_empty() && !tail {
         let mut source_truncated = false;
         let mut next_source = None;
+        let mut src_location = src_location;
         if let Some(source) = error.source() {
-            if same_error(source, error) {
+            if prints_report(source) {
+                src_location = None;
+            } else if same_error(source, error) {
                 source_truncated = true;
             } else {
                 next_source = Some(source);
@@ -181,7 +184,7 @@ impl<'a, W: fmt::Write + ?Sized> ReportRows<'a, W> {
         let gutter = self
             .gutter
             .branch(self.writer, entry.depth, entry.is_last)?;
-        let mut line = LineWriter::indent(self.writer, &gutter[..entry.depth * 3]);
+        let mut line = LineWriter::indent(self.writer, Gutter::message_indent(gutter));
         write_entry_cached(entry, &mut line, &mut self.locations)
     }
 
@@ -195,7 +198,7 @@ impl<'a, W: fmt::Write + ?Sized> ReportRows<'a, W> {
 
     pub fn attachment(&mut self, depth: usize, saved: &ErSaved, is_last: bool) -> fmt::Result {
         let gutter = self.gutter.branch(self.writer, depth, is_last)?;
-        let mut line = LineWriter::indent(self.writer, &gutter[..depth * 3]);
+        let mut line = LineWriter::indent(self.writer, Gutter::message_indent(gutter));
         line.write_str(&saved.title)?;
         line.forget_pending_break();
         line.write_str(" [saved]")?;

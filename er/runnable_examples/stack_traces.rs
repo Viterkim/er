@@ -15,7 +15,7 @@ pub struct ConfigErr;
 pub fn read_port(path: &Path, contents: &str) -> ErResult<u16, ReadErr> {
     contents
         .parse()
-        .er(|_| ReadErr::new(path))
+        .er(path)
         .er_save("stack trace", Backtrace::force_capture)
 }
 

@@ -2,7 +2,6 @@ pub mod impls;
 
 use super::Field;
 use proc_macro2::Span;
-use std::collections::HashMap;
 use syn::{ExprPath, LitStr, Member};
 
 #[derive(Clone, Copy)]
@@ -25,7 +24,7 @@ pub enum FormatBody {
     Function(ExprPath),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FormatTrait {
     Display,
     Debug,
@@ -60,7 +59,6 @@ pub struct FormatParser<'a, 'b> {
     pub span: Span,
     pub variant: Option<&'a syn::Ident>,
     pub fields: &'a [Field<'b>],
-    pub named_fields: HashMap<String, usize>,
     pub next_implicit: usize,
     pub arguments: Vec<(FormatArgument, ArgumentUse)>,
     pub requirements: Vec<(FormatArgument, FormatTrait)>,
