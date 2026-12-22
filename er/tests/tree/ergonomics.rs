@@ -196,9 +196,9 @@ pub fn er_val() -> ErTest {
     assert_eq!(convert(Err(7), &calls).unwrap_err().top.0, 7);
 
     let first = Err::<(), _>(7u8)
-        .er_val(PresetErr::invalid)
+        .er_val::<PresetErr>(PresetErr::invalid)
         .er_save("port", "busy");
-    let second = Err::<(), _>(SubErr(8)).er_with(|err| PresetErr::invalid(err.0));
+    let second = Err::<(), _>(SubErr(8)).er_with::<PresetErr>(|err| PresetErr::invalid(err.0));
     let error = er_add!(er_new!(AppErr::new), [first, second]);
     assert_eq!(error.er_find_all::<PresetErr>().count(), 2);
 
@@ -533,7 +533,7 @@ pub fn panics() {
     assert!(error.er_report().ends_with("panicked: boom"));
 
     let owned: Payload = Box::new(String::from("owned"));
-    assert_eq!((&owned).er_panic_text(), "panicked: owned");
+    assert_eq!(owned.er_panic_text(), "panicked: owned");
 
     let no_text: Payload = Box::new(85u8);
     assert_eq!(no_text.er_panic_text(), "panicked without a message");
@@ -556,25 +556,6 @@ pub fn custom_branch_line_flat_shared_and_boxed_root() {
 
     let bare: ErTree<AppErr> = Custom(SubErr(9)).er(|| AppErr);
     assert_eq!(bare.er_find::<SubErr>().unwrap().0, 9);
-
-    let line_tree = ErTree::from(AppErr);
-    let flattened = line_tree
-        .try_for_each_line(|_| Err::<(), _>(ErTree::from(SubErr(4))))
-        .er_flat()
-        .er::<AppErr>(|| AppErr)
-        .unwrap_err();
-    assert_eq!(flattened.er_find::<SubErr>().unwrap().0, 4);
-
-    let line_opt: Result<Option<u8>, ErLineError<std::fmt::Error>> = Ok(Some(1));
-    let _: ErFlat<u8> = line_opt.er_flat();
-    let line_nested: Result<Result<u8, std::fmt::Error>, ErLineError<std::fmt::Error>> = Ok(Ok(1));
-    let _: Result<u8, ErBranch> = line_nested.er_flat();
-
-    struct NoDisplay;
-    assert_eq!(
-        ErLineError::<NoDisplay>::Format(std::fmt::Error).to_string(),
-        "could not format the error report"
-    );
 
     let boxed: ErBoxError = Box::new(SubErr(3));
     let boxed_tree = ErTree::from_top(boxed);
@@ -665,7 +646,7 @@ fn poison_releases_the_lock_before_context() {
 
     let saved = mutex
         .lock()
-        .er_val(|_| PoisonError::new(()))
+        .er_val::<PoisonError<()>>(|_| PoisonError::new(()))
         .er_save("phase", "startup");
     assert!(matches!(mutex.try_lock(), Err(TryLockError::Poisoned(_))));
     drop(saved);

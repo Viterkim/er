@@ -11,6 +11,7 @@ mod format;
 mod generate;
 mod input;
 mod names;
+mod walk;
 
 #[cfg(test)]
 #[path = "../tests/unit/mod.rs"]

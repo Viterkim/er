@@ -76,7 +76,7 @@ pub fn lifetime_projection() {
 
     let tree = ErTree {
         top: error,
-        sub: Vec::new(),
+        sub: ErSubs::default(),
 
         src_location: None,
     };

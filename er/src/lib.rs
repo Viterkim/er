@@ -20,7 +20,6 @@ mod aggregate;
 mod impls;
 mod internal;
 pub(crate) use internal::*;
-mod lines;
 #[cfg(feature = "macros")]
 mod macros;
 mod render;
@@ -30,7 +29,6 @@ mod types;
 mod types_main;
 mod types_test;
 mod walk;
-mod wrapped;
 
 pub mod prelude {
     pub use crate::*;
@@ -45,10 +43,6 @@ pub mod er_internal {
         pub use crate::aggregate::*;
     }
     pub mod impls {
-        #[cfg(feature = "macros")]
-        pub mod format {
-            pub use crate::impls::format::*;
-        }
         pub mod saved {
             pub use crate::impls::saved::*;
         }
@@ -60,9 +54,6 @@ pub mod er_internal {
         pub mod testing {
             pub use crate::impls::testing::*;
         }
-    }
-    pub mod lines {
-        pub use crate::lines::*;
     }
     pub mod render {
         pub use crate::render::*;
@@ -84,8 +75,6 @@ pub use er_macros::{
 #[cfg(feature = "macros")]
 #[doc(inline)]
 pub use er_macros::{Er, ErFormat};
-#[doc(inline)]
-pub use lines::ErLineError;
 #[doc(inline)]
 pub use snapshot::*;
 #[doc(inline)]

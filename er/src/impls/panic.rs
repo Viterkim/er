@@ -17,8 +17,9 @@ impl<T, Mode> ErPanicExt<Mode> for Result<T, Box<dyn Any + Send>> {
     }
 }
 
-impl ErPanicTextExt for &(dyn Any + Send) {
-    fn er_panic_text(self) -> String {
+// Only on the payload itself. A `Box` is `Any` too, so with a wider impl you'd never find the text inside.
+impl ErPanicTextExt for dyn Any + Send {
+    fn er_panic_text(&self) -> String {
         let message = match self.downcast_ref::<String>() {
             Some(message) => Some(message.as_str()),
             None => self.downcast_ref::<&str>().copied(),
@@ -28,16 +29,5 @@ impl ErPanicTextExt for &(dyn Any + Send) {
             Some(message) => format!("panicked: {message}"),
             None => "panicked without a message".to_owned(),
         }
-    }
-}
-// A `&Box` is `Any` too, so without this one it never finds the text inside.
-impl ErPanicTextExt for &Box<dyn Any + Send> {
-    fn er_panic_text(self) -> String {
-        (&**self).er_panic_text()
-    }
-}
-impl ErPanicTextExt for Box<dyn Any + Send> {
-    fn er_panic_text(self) -> String {
-        (&*self).er_panic_text()
     }
 }

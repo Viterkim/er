@@ -182,7 +182,7 @@ pub fn manual_wrap() {
     let text = String::from("85");
     let tree = ErTree {
         top: text.as_str(),
-        sub: Vec::new(),
+        sub: ErSubs::default(),
 
         src_location: None,
     };

@@ -10,7 +10,7 @@ pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
     let bind = macro_bindings(tokens.clone());
     let target = bind("bail_target");
     let tree = bind("bail_tree");
-    let shield = shield_bindings([&target, &tree]);
+    let shield = shield_bindings(&[&target, &tree]);
 
     let parse = |input: ParseStream<'_>| {
         let path: Path = input.parse()?;

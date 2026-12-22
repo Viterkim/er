@@ -1,12 +1,12 @@
 #[cfg(feature = "macros")]
 use crate::{
-    ErAddParts, ErAddReady, ErAddRest, ErAggregateAdd, ErBailBranches, ErBailRoot, ErBailTree,
-    ErNew, ErNewFields, ErNewPass, ErReadyTree, ErReportError, ErTree, IntoErTree,
+    ErAddParts, ErAddReady, ErAddRest, ErAllItem, ErBailBranches, ErBailRoot, ErBailTree, ErNew,
+    ErNewFields, ErNewPass, ErReadyTree, ErReportError, ErTree, IntoErTree, aggregate,
 };
 use crate::{
-    ErBuildFrom, ErDefaults, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErFromFields,
-    ErIntoError, ErMake, ErOptionField, ErReady, ErSomeValue, ErValFields, ErValueForm, ErVia,
-    ErWhole, ErWholeOption, ErWithFields, ErWithMutFields,
+    ErDefaults, ErFields, ErForm, ErFromFields, ErIntoError, ErMake, ErOptionField, ErReady,
+    ErSomeValue, ErValFields, ErValueForm, ErVia, ErWhole, ErWholeOption, ErWithFields,
+    ErWithMutFields,
 };
 
 #[cfg(feature = "macros")]
@@ -15,7 +15,6 @@ use crate::{ErBranch, ErSrcLocation, ErSub};
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
-use core::mem::needs_drop;
 #[cfg(feature = "macros")]
 use core::{marker::PhantomData, mem::take};
 
@@ -94,7 +93,7 @@ impl<E> ErAddParts for ErTree<E> {
 
     #[inline(always)]
     fn split(self) -> (Vec<ErSub>, Self::Rest) {
-        (self.sub, (self.top, self.src_location))
+        (self.sub.into(), (self.top, self.src_location))
     }
 }
 #[cfg(feature = "macros")]
@@ -107,7 +106,7 @@ impl<E> ErAddRest for (E, Option<ErSrcLocation>) {
         ErTree {
             top,
             src_location,
-            sub,
+            sub: sub.into(),
         }
     }
 }
@@ -138,24 +137,19 @@ impl<T: IntoErTree> ErNew<T> {
 #[cfg(feature = "macros")]
 impl ErNew<ErBranch> {
     #[track_caller]
-    pub fn __er_add_items<I, Mode>(
-        mut self,
-        tag: impl ErAggregateAdd<I, Mode>,
-        items: I,
-    ) -> ErBranch {
-        tag.add(&mut self.0.sub, items);
+    pub fn __er_add_items<Mode>(mut self, items: impl Iterator<Item: ErAllItem<Mode>>) -> ErBranch {
+        aggregate::append(&mut self.0.sub, items);
         self.0
     }
 }
 #[cfg(feature = "macros")]
 impl<E> ErNew<ErTree<E>> {
     #[track_caller]
-    pub fn __er_add_items<I, Mode>(
+    pub fn __er_add_items<Mode>(
         mut self,
-        tag: impl ErAggregateAdd<I, Mode>,
-        items: I,
+        items: impl Iterator<Item: ErAllItem<Mode>>,
     ) -> ErTree<E> {
-        tag.add(&mut self.0.sub, items);
+        aggregate::append(&mut self.0.sub, items);
         self.0
     }
 }
@@ -239,73 +233,38 @@ impl<T> ErOptionField<T, ErWholeOption> for Option<T> {
 }
 
 #[diagnostic::do_not_recommend]
-impl<A, P, Form: ErValueForm> ErBuildFrom<P, Form> for A
-where
-    A: ErFromFields<P, Form>,
-{
-    #[inline]
-    #[track_caller]
-    fn er_build_from(fields: P) -> A {
-        A::er_from_fields(fields)
-    }
-}
-impl<A> ErBuildFrom<A, ErWhole> for A {
-    #[inline]
-    fn er_build_from(error: A) -> A {
-        error
-    }
-}
-
-// Only here for the compile error, otherwise rustc lists every error in your crate that takes fields.
-#[diagnostic::on_unimplemented(
-    message = "return your error's fields in order",
-    label = "like `(path, 85)` or `MyErr::new(path, 85)`"
-)]
-trait FieldHint<A, Form> {}
-
-#[diagnostic::do_not_recommend]
-impl<A, P, Form> FieldHint<A, Form> for ErFieldInput<P> where Self: ErFieldsFor<A, Form> {}
-#[diagnostic::do_not_recommend]
-impl<A, Mode> FieldHint<A, Mode> for () {}
-
-impl<A, P, Form: ErForm> ErIntoError<A, Form> for P
-where
-    A: ErBuildFrom<P, Form>,
-    ErFieldInput<P>: FieldHint<A, Form>,
-{
+impl<A: ErFromFields<P, Form>, P, Form: ErValueForm> ErIntoError<A, Form> for P {
     #[inline]
     #[track_caller]
     fn er_into_error(self) -> A {
-        A::er_build_from(self)
+        A::er_from_fields(self)
+    }
+}
+#[diagnostic::do_not_recommend]
+impl<A: Error> ErIntoError<A, ErWhole> for A {
+    #[inline]
+    fn er_into_error(self) -> A {
+        self
     }
 }
 
-// With the field lookup directly on `.er()`, rustc gives up on `.er(|_| fields)` before it has seen your return type.
-trait MakeInput<A, Mode> {
-    type Hint;
-
+// Looks useless, but without it rustc underlines `.er` and not what you passed.
+pub trait MakeInput<A, Mode> {
     #[track_caller]
-    fn make(self) -> A;
+    fn er_make(self) -> A;
 }
 impl<A: Error, F: FnOnce() -> A> MakeInput<A, ErReady> for F {
-    type Hint = ();
-
     #[inline]
     #[track_caller]
-    fn make(self) -> A {
+    fn er_make(self) -> A {
         self()
     }
 }
-impl<A, P, F: FnOnce(()) -> P, Form: ErForm> MakeInput<A, Form> for F
-where
-    A: ErBuildFrom<P, Form>,
-{
-    type Hint = ErFieldInput<P>;
-
+impl<A, P: ErIntoError<A, Form>, F: FnOnce(()) -> P, Form: ErForm> MakeInput<A, Form> for F {
     #[inline]
     #[track_caller]
-    fn make(self) -> A {
-        A::er_build_from(self(()))
+    fn er_make(self) -> A {
+        self(()).er_into_error()
     }
 }
 
@@ -315,28 +274,14 @@ impl<A, P: Copy + fmt::Debug, Form: ErValueForm> MakeInput<A, (Form,)> for P
 where
     A: ErFromFields<P, Form>,
 {
-    type Hint = ();
-
     #[inline]
     #[track_caller]
-    fn make(self) -> A {
+    fn er_make(self) -> A {
         A::er_from_fields(self)
     }
 }
 
-impl<A, F, Mode> ErMake<A, Mode> for F
-where
-    F: MakeInput<A, Mode>,
-    F::Hint: FieldHint<A, Mode>,
-{
-    const COLD: bool = needs_drop::<A>();
-
-    #[inline]
-    #[track_caller]
-    fn er_make(self) -> A {
-        self.make()
-    }
-}
+impl<A, F: MakeInput<A, Mode>, Mode> ErMake<A, Mode> for F {}
 
 impl<E: ?Sized, Fields, F: FnOnce(&E) -> Fields> ErWithFields<E> for F {
     type Fields = Fields;

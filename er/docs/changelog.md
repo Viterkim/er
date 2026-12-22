@@ -1,3 +1,23 @@
+# 0.14.0
+
+When nothing says which error you mean (in a list, a `let` or the middle of a chain) you have to name it now, like `job().er_val::<JobErr>(JobErr::new)`. Rust used to go through all your errors and take the only one that fit, so adding an error could break a file you didn't even touch.
+
+Errors you never use now show rustc's normal dead code warning.
+
+The `er_lib_callback!` functions are called `user_report`, `user_split`, `into_user_report` and `into_user_parts` now, the old names ended up on your users' errors.
+
+`.er()` on a `std_error` Wrap (the rare shitty edge case) keeps the errors below it now. Loggers see them too, even with `output = top`.
+
+`for_each_line()` on a Wrap gives you the whole report now, also with `output = top`.
+
+`?` on a `#[er(wrap)]` type works in a function that returns `(MyError, String)`.
+
+`#[derive(Er)]` works with more than one lifetime.
+
+Fixed `.er_find_all()` taking forever with shared trees, empty `[saved]` titles, and giant reports from retry loops.
+
+Compiles faster, smaller wasm, better compile errors.
+
 # 0.13.0
 
 `er_lib_callback!` added, for libraries that run their user's function (works with `Error`, `Box<dyn Error>`, `anyhow::Error`, `ErResult`, `(MyError, String)` and `String`).

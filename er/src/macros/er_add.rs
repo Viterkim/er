@@ -28,7 +28,6 @@ macro_rules! __er_add_tree {
     }};
     ($tree:expr, $results:expr $(,)?) => {{
         $crate::er_internal::ErNew($tree).__er_add_items(
-            0,
             $crate::er_internal::aggregate::ErAggregateItems::er_items($results),
         )
     }};

@@ -2,19 +2,18 @@ use crate::ErSrcLocation;
 use crate::aggregate::{self, ErAggregateItems};
 #[cfg(not(er_unsync))]
 use crate::impls::boxed::freeze;
-use crate::impls::branch::{find_below, find_here};
+use crate::impls::branch::find;
 use crate::impls::saved;
 use crate::internal::caller_location;
-use crate::lines;
 use crate::{
-    ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErFindAll, ErInput, ErInputMut,
-    ErIntoError, ErLineError, ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree,
+    ErAllItem, ErBoxError, ErBoxedInput, ErBoxedTreeExt, ErBranch, ErFindAll, ErHoldsTree, ErInput,
+    ErInputMut, ErIntoError, ErReportError, ErSaveInput, ErSnapshot, ErSources, ErTree,
     ErTreeContext, ErTreeInput, ErTreeSource, ErWalkTree, ErWithFields, ErWithMutFields,
-    InternalReport, IntoErBranch, IntoErTree, IntoErTreeRef,
+    InternalReport, IntoErBranch, IntoErTree,
 };
-use crate::{ErLevel, ErSub, ErValue};
+use crate::{ErLevel, ErSub, ErSubs, ErValue};
 use alloc::{boxed::Box, string::String, vec::Vec};
-use core::{convert::identity, error::Error, fmt, ops::Deref, slice};
+use core::{convert::identity, error::Error, fmt, slice};
 
 impl<E: Error + 'static> ErTree<E> {
     /// Create a tree with this error on top and any sub errors below it.
@@ -30,7 +29,7 @@ impl<E: Error + 'static> ErTree<E> {
         Self {
             top,
             src_location: caller_location(),
-            sub,
+            sub: sub.into(),
         }
     }
 
@@ -73,7 +72,7 @@ impl<E: ErReportError<ErBoxedInput>> ErBoxedTreeExt for ErTree<E> {
 
 impl<'a> InternalReport<'a> {
     pub fn find<T: Error + 'static>(&self) -> Option<&'a T> {
-        find_here(self.top).or_else(|| find_below(ErLevel::new(self.sub)))
+        find(self.top, ErLevel::new(self.sub))
     }
 }
 impl<E, A, P, Form, Input> ErTreeContext<E, A, (Form, Input)> for P
@@ -131,7 +130,7 @@ impl<E> ErTree<E> {
     fn into_branch(self, box_top: impl FnOnce(E) -> ErBoxError) -> ErBranch {
         ErBranch {
             error: ErValue::new(box_top(self.top)),
-            sub: self.sub,
+            sub: self.sub.into(),
             src_location: self.src_location,
         }
     }
@@ -142,28 +141,28 @@ impl<E> ErTree<E> {
     pub fn from_top(top: E) -> Self {
         Self {
             top,
-            sub: Vec::new(),
+            sub: ErSubs::default(),
             src_location: caller_location(),
         }
     }
 
-    /// The report a line at a time, without line endings. Only formats once.
-    pub fn for_each_line<Input>(&self, emit: impl FnMut(&str)) -> fmt::Result
+    /// The report a line at a time, without line endings.
+    pub fn for_each_line<Input>(&self, emit: impl FnMut(&str))
     where
         E: ErReportError<Input>,
     {
-        lines::for_each_line(&self.internal_report(), emit)
+        self.er_report().lines().for_each(emit);
     }
 
     /// Like `for_each_line()`, but the callback can fail.
     pub fn try_for_each_line<X, Input>(
         &self,
         emit: impl FnMut(&str) -> Result<(), X>,
-    ) -> Result<(), ErLineError<X>>
+    ) -> Result<(), X>
     where
         E: ErReportError<Input>,
     {
-        lines::try_for_each_line(&self.internal_report(), emit)
+        self.er_report().lines().try_for_each(emit)
     }
 
     /// Direct sub errors and saved reports on this tree, in the order they were added.
@@ -245,7 +244,7 @@ impl<E> ErTree<E> {
     /// Use another line than where you called `.er()`, like your caller's in async code.
     pub fn er_at(mut self, location: ErSrcLocation) -> Self {
         // A plain error below has the same line, and it only stays hidden when both are equal.
-        for sub in &mut self.sub {
+        for sub in self.sub.iter_mut() {
             if let ErSub::Branch(branch) = sub
                 && self.src_location.is_some()
                 && branch.src_location == self.src_location
@@ -300,31 +299,11 @@ impl<E> IntoErTree for ErTree<E> {
         self
     }
 }
-impl<'a, E> IntoErTreeRef<'a> for &'a ErTree<E> {
+impl<E> ErHoldsTree for ErTree<E> {
     type Error = E;
 
-    fn into_er_tree_ref(self) -> &'a ErTree<Self::Error> {
+    fn held_tree(&self) -> &Self {
         self
-    }
-}
-impl<'a, 'b, P: Deref + ?Sized> IntoErTreeRef<'a> for &'b P
-where
-    &'b P::Target: IntoErTreeRef<'a>,
-{
-    type Error = <&'b P::Target as IntoErTreeRef<'a>>::Error;
-
-    fn into_er_tree_ref(self) -> &'a ErTree<Self::Error> {
-        <&'b P::Target as IntoErTreeRef<'a>>::into_er_tree_ref(self)
-    }
-}
-impl<'a, 'b, P: ?Sized> IntoErTreeRef<'a> for &'b mut P
-where
-    &'b P: IntoErTreeRef<'a>,
-{
-    type Error = <&'b P as IntoErTreeRef<'a>>::Error;
-
-    fn into_er_tree_ref(self) -> &'a ErTree<Self::Error> {
-        <&'b P as IntoErTreeRef<'a>>::into_er_tree_ref(self)
     }
 }
 impl<E, X: ErTreeInput<E>> From<X> for ErTree<E> {
@@ -408,7 +387,7 @@ where
     ErTree {
         top,
         src_location: caller_location(),
-        sub: boxed_sub(source).into_vec(),
+        sub: boxed_sub(source).into_vec().into(),
     }
 }
 

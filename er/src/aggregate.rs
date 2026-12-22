@@ -1,12 +1,9 @@
 use crate::impls::branch;
 #[cfg(feature = "macros")]
-use crate::internal::{ErAggregateItem, ErAllResult};
+use crate::internal::ErNew;
 use crate::{ErAllItem, ErBranch, ErInput, ErSub, ErTree};
 #[cfg(feature = "macros")]
-use crate::{
-    ErBuildFrom, ErFieldInput, ErFields, ErFieldsFor, ErForm, ErMake, ErReady, ErReportError,
-    ErResult, ErSnapshot,
-};
+use crate::{ErFields, ErForm, ErIntoError, ErMake, ErReady, ErReportError, ErResult, ErSnapshot};
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, BTreeSet, BinaryHeap, LinkedList, VecDeque},
@@ -24,36 +21,43 @@ use core::{
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "use your error's fields in order, or a finished error",
-    label = "like `(path, 85)` or `MyErr::new(path, 85)`"
+    label = "like `(path, 85)`, or `MyErr::bad_port(85)` for an enum"
 )]
 pub trait ErBatchTop<A, Mode> {
     #[track_caller]
     fn into_batch_top(self) -> ErTree<A>;
 }
 #[cfg(feature = "macros")]
-impl<A, P: fmt::Debug, Form: ErForm> ErBatchTop<A, (Form,)> for P
-where
-    ErFieldInput<P>: ErFieldsFor<A, Form>,
-    A: ErBuildFrom<P, Form>,
+impl<E: Error + 'static> ErNew<E> {
+    #[doc(hidden)]
+    // Looks like the trait does the same, but Rust takes this one first. Without it `er_all!(BatchErr, [..])?` in a test wants the type.
+    #[track_caller]
+    pub fn into_batch_top(self) -> ErTree<E> {
+        ErTree::from_top(self.0)
+    }
+}
+#[cfg(feature = "macros")]
+impl<A, P: fmt::Debug + ErIntoError<A, Form>, Form: ErForm> ErBatchTop<A, (Form,)> for ErNew<P> {
+    fn into_batch_top(self) -> ErTree<A> {
+        ErTree::from_top(self.0.er_into_error())
+    }
+}
+#[cfg(feature = "macros")]
+impl<A, F: FnOnce() -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErReady, Mode)> for ErNew<F> {
+    #[inline]
+    #[track_caller]
+    fn into_batch_top(self) -> ErTree<A> {
+        ErTree::from_top(self.0.er_make())
+    }
+}
+#[cfg(feature = "macros")]
+impl<A, F: FnOnce(()) -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErFields, Mode)>
+    for ErNew<F>
 {
-    fn into_batch_top(self) -> ErTree<A> {
-        ErTree::from_top(A::er_build_from(self))
-    }
-}
-#[cfg(feature = "macros")]
-impl<A, F: FnOnce() -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErReady, Mode)> for F {
     #[inline]
     #[track_caller]
     fn into_batch_top(self) -> ErTree<A> {
-        ErTree::from_top(self.er_make())
-    }
-}
-#[cfg(feature = "macros")]
-impl<A, F: FnOnce(()) -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErFields, Mode)> for F {
-    #[inline]
-    #[track_caller]
-    fn into_batch_top(self) -> ErTree<A> {
-        ErTree::from_top(self.er_make())
+        ErTree::from_top(self.0.er_make())
     }
 }
 
@@ -64,6 +68,18 @@ impl<A, F: FnOnce(()) -> P + ErMake<A, Mode>, P, Mode> ErBatchTop<A, (ErFields, 
     note = "any other `Option` needs an error for `None`, like `find_user(id).er::<UserErr>(id)`",
     note = "use `.into_iter()` for other collections",
     note = "a panic is `panic.er_panic_text()`"
+)]
+#[cfg_attr(
+    not(er_unsync),
+    diagnostic::on_unimplemented(
+        note = "in a function that takes any error, use `error: impl IntoErBranch`, or `E: Error + Send + Sync + 'static` for a generic `E`"
+    )
+)]
+#[cfg_attr(
+    er_unsync,
+    diagnostic::on_unimplemented(
+        note = "in a function that takes any error, use `error: impl IntoErBranch`, or `E: Error + 'static` for a generic `E`"
+    )
 )]
 #[doc(hidden)]
 pub trait ErAggregateItems<Kind> {
@@ -163,67 +179,34 @@ pub fn tree_from_branches<A: Error + 'static>(
     top
 }
 
-#[cfg(feature = "macros")]
-#[doc(hidden)]
-pub trait ErListItem<R, Tag: ErAggregateItem<R, Mode>, Mode>: Sized {
-    type Source;
-    type Pending;
-
-    fn pending(self, tag: Tag, item: R) -> Option<(Tag, Self::Pending)>;
-
-    #[track_caller]
-    fn split(self, tag: Tag, item: R) -> Result<Tag::Ok, Self::Source>;
-}
-
-#[cfg(feature = "macros")]
-impl<R, Tag: ErAggregateItem<R, Mode>, Mode> ErListItem<R, Tag, Mode> for Tag {
-    type Source = ErBranch;
-    type Pending = R;
-
-    #[inline]
-    fn pending(self, tag: Tag, item: R) -> Option<(Tag, R)> {
-        Some((tag, item))
-    }
-
-    #[inline]
-    #[track_caller]
-    fn split(self, tag: Tag, item: R) -> Result<Tag::Ok, ErBranch> {
-        tag.item(item)
-    }
-}
-
-// The append does the boxing, keeps each item small.
-#[cfg(feature = "macros")]
-impl<T, E: ErInput<I>, I> ErListItem<Result<T, E>, u8, (ErAllResult, I)> for i32 {
-    type Source = E;
-    type Pending = E;
-
-    #[inline]
-    fn pending(self, tag: u8, item: Result<T, E>) -> Option<(u8, E)> {
-        item.err().map(|error| (tag, error))
-    }
-
-    #[inline]
-    fn split(self, _: u8, item: Result<T, E>) -> Result<T, E> {
-        item
-    }
-}
-
+/// One item in a list of up to four.
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 #[inline(always)]
 #[track_caller]
-pub fn push_result<T, E: ErInput<I>, I>(
-    result: Result<T, E>,
+pub fn push_result<R: ErAllItem<Mode>, Mode>(
+    item: R,
     branches: &mut Vec<ErSub>,
     remaining: usize,
-) -> Option<T> {
-    match result {
+) -> Option<R::Ok> {
+    match item.er_all_item() {
         Ok(value) => Some(value),
         Err(error) => {
-            add_list_item(0u8, branches, error, remaining);
+            add_error(branches, error, remaining);
             None
         }
+    }
+}
+
+/// An item in a longer list, boxed right away.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+#[inline]
+#[track_caller]
+pub fn branch_item<R: ErAllItem<Mode, Ok = T>, T, Mode>(item: R) -> Result<T, ErBranch> {
+    match item.er_all_item() {
+        Ok(value) => Ok(value),
+        Err(error) => Err(error.into_er_input()),
     }
 }
 
@@ -231,18 +214,18 @@ pub fn push_result<T, E: ErInput<I>, I>(
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 #[track_caller]
-pub fn gather_until_ok<I, Tag, Mode, T, E>(tag: Tag, items: I) -> (Option<Tag::Ok>, Vec<ErSub>)
+pub fn gather_until_ok<I, R, Mode, T, E>(items: I) -> (Option<R::Ok>, Vec<ErSub>)
 where
-    I: Iterator<Item: Borrow<Result<T, E>>>, // A list of errors can never have an Ok in it
-    Tag: ErAggregateItem<I::Item, Mode> + Copy,
+    I: Iterator<Item = R>,
+    R: ErAllItem<Mode> + Borrow<Result<T, E>>, // A list of errors can never have an Ok in it
 {
     let mut branches = Vec::new();
 
     for item in items {
-        match tag.item(item) {
+        match item.er_all_item() {
             Ok(value) => return (Some(value), branches),
             // A normal push leaves room for the next failure too, `push_branch` only makes room for one.
-            Err(branch) => branches.push(ErSub::Branch(branch)),
+            Err(error) => branches.push(ErSub::Branch(error.into_er_input())),
         }
     }
 
@@ -274,35 +257,35 @@ fn with_hint<T>(count: usize) -> Vec<T> {
 #[doc(hidden)]
 #[track_caller]
 #[inline(always)]
-pub fn gather_values<I, Tag, Mode>(tag: Tag, items: I) -> (Vec<Tag::Ok>, Vec<ErSub>)
+pub fn gather_values<I, R, Mode>(mut items: I) -> (Vec<R::Ok>, Vec<ErSub>)
 where
-    I: Iterator,
-    Tag: ErAggregateItem<I::Item, Mode> + Copy,
+    I: Iterator<Item = R>,
+    R: ErAllItem<Mode>,
 {
     let mut values = Vec::new();
     let mut branches = Vec::new();
-    let mut hint = items.size_hint().0;
+    let count = items.size_hint().0;
+
+    // Make room once, for whatever comes first.
+    let Some(first) = items.next() else {
+        return (values, branches);
+    };
+    match branch_item(first) {
+        Ok(value) => {
+            values = with_hint(count);
+            values.push(value);
+        }
+        Err(branch) => {
+            branches = with_hint(count);
+            push_branch(&mut branches, branch);
+        }
+    }
 
     // A loop and not `map`, a closure would cut off `#[track_caller]`.
     for item in items {
-        // Make room once, for whatever comes first.
-        let count = mem::take(&mut hint);
-
-        match tag.item(item) {
-            Ok(value) => {
-                if count != 0 {
-                    values = with_hint(count);
-                }
-
-                values.push(value);
-            }
-            Err(branch) => {
-                if count != 0 {
-                    branches = with_hint(count);
-                }
-
-                push_branch(&mut branches, branch);
-            }
+        match branch_item(item) {
+            Ok(value) => values.push(value),
+            Err(branch) => push_branch(&mut branches, branch),
         }
     }
 
@@ -338,25 +321,26 @@ fn push_growing(branches: &mut Vec<ErSub>, branch: ErBranch) {
     }
 }
 
-// A known failure can reserve before boxing. A fallible item only needs space once it fails.
+#[cfg(feature = "macros")]
+#[doc(hidden)]
+#[inline]
+#[track_caller]
+pub fn add_item<R: ErAllItem<Mode>, Mode>(branches: &mut Vec<ErSub>, item: R) {
+    if let Err(error) = item.er_all_item() {
+        add_error(branches, error, 1);
+    }
+}
+
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 #[inline(never)]
 #[track_caller]
-pub fn add_list_item<R, Tag, Mode>(tag: Tag, branches: &mut Vec<ErSub>, item: R, remaining: usize)
-where
-    Tag: ErAggregateItem<R, Mode>,
-{
-    if Tag::ALWAYS_ERROR && branches.len() == branches.capacity() {
+pub fn add_error<E: ErInput<I>, I>(branches: &mut Vec<ErSub>, error: E, remaining: usize) {
+    if branches.len() == branches.capacity() {
         reserve_branches_count(branches, remaining);
     }
 
-    if let Err(branch) = tag.item(item) {
-        if !Tag::ALWAYS_ERROR && branches.len() == branches.capacity() {
-            reserve_branches_count(branches, remaining);
-        }
-        push_branch(branches, branch);
-    }
+    push_branch(branches, error.into_er_input());
 }
 
 #[cfg(feature = "macros")]
@@ -412,8 +396,8 @@ pub fn append<R: ErAllItem<Mode>, Mode, Kind>(
     }
 
     for result in results {
-        if let Err(branch) = result.er_all_item() {
-            push_branch(branches, branch);
+        if let Err(error) = result.er_all_item() {
+            push_branch(branches, error.into_er_input());
         }
     }
 }

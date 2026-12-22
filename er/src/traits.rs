@@ -5,8 +5,8 @@ use crate::aggregate::ErAggregateItems;
 use crate::impls::result::{context, context_with, context_with_mut, context_with_tree};
 use crate::impls::saved::{ErSaveFailure, ReportText, append_saved_slices, save_on};
 use crate::internal::{
-    ErAllItem, ErForm, ErInput, ErInputMut, ErIntoError, ErReportError, ErTreeContext, ErValFields,
-    ErWithFields, ErWithMutFields, er_make_cold,
+    ErAllItem, ErForm, ErInput, ErInputMut, ErIntoError, ErReportError, ErTestInput, ErTreeContext,
+    ErValFields, ErWithFields, ErWithMutFields,
 };
 use crate::{ErBranch, ErFindAll, ErResult, ErSnapshot, ErTree, impls::tree::with_source};
 use crate::{ErMake, ErSaveInput, ErSaveRef, ErSrcLocation, ErTest};
@@ -20,13 +20,16 @@ use core::task::Poll;
 /// Add a new top error above an error or a tree.
 pub trait ErErrorContextExt<Mode, Input = ()>: ErInput<Input> + Sized {
     /// Wrap this error with your error on top, keeping everything below it.
+    // rustc reads these too, `io_error.er_tree()` tells you there's an `er` method.
+    #[doc(alias = "er_tree")]
+    #[doc(alias = "into_er_tree")]
     #[inline]
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErTree<A>
     where
         A: Error + 'static,
     {
-        if er_make_cold(&error) || <Self as ErInput<Input>>::UNLOCKS {
+        if const { needs_drop::<A>() || <Self as ErInput<Input>>::UNLOCKS } {
             context(error, self)
         } else {
             // No boxing here, keeps `.er()` tiny.
@@ -49,7 +52,7 @@ pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
     where
         A: Error + 'static,
     {
-        if needs_drop::<A>() {
+        if const { needs_drop::<A>() } {
             context_with(fields, self)
         } else {
             with_source(fields(self.er_error()).er_into_error(), self)
@@ -67,7 +70,7 @@ pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
         Self: ErInputMut<Input>,
         A: Error + 'static,
     {
-        if needs_drop::<A>() {
+        if const { needs_drop::<A>() } {
             context_with_mut(fields, self)
         } else {
             let error = fields(self.er_input_error_mut()).er_into_error();
@@ -106,7 +109,7 @@ pub trait ErErrorPresentationExt<Input = ()> {
     where
         Self: 'static;
 
-    /// Write the report straight to a buffer. The writer can return `fmt::Error` to stop early.
+    /// Write the report to a buffer. The writer can return `fmt::Error` to stop early.
     fn er_write_report(&self, writer: &mut (impl fmt::Write + ?Sized)) -> fmt::Result
     where
         Self: 'static;
@@ -120,6 +123,8 @@ pub trait ErErrorPresentationExt<Input = ()> {
 /// Add context to a Result or turn None into an error.
 pub trait ErContextExt<Mode, Input = ()> {
     type Ok;
+    // The `ErInput` bound is on the method, on the impl rustc drops our text when the error borrows something.
+    type Err;
 
     /// On Err or None, add your error on top and keep any original errors underneath.
     ///
@@ -141,13 +146,15 @@ pub trait ErContextExt<Mode, Input = ()> {
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<Self::Ok, A>
     where
-        A: Error + 'static;
+        A: Error + 'static,
+        Self::Err: ErInput<Input>;
 }
 
 /// Add context to the error from a poll method or a fallible stream.
 pub trait ErPollExt<Mode, Input = ()> {
     /// An `ErResult` for a single operation, or an `Option<ErResult<..>>` for a stream.
     type Ready<A>;
+    type Err;
 
     /// Like [`Result::er`](ErContextExt::er). `Pending` passes through, and
     /// `Ready(None)` still means the stream has ended.
@@ -159,7 +166,8 @@ pub trait ErPollExt<Mode, Input = ()> {
     #[track_caller]
     fn er<A>(self, error: impl ErMake<A, Mode>) -> Poll<Self::Ready<A>>
     where
-        A: Error + 'static;
+        A: Error + 'static,
+        Self::Err: ErInput<Input>;
 }
 
 /// Merge two layers of Result or Option into one, so a single context covers both.
@@ -203,7 +211,7 @@ pub trait ErResultExt<Input = ()> {
     {
         match self.er_result_input() {
             Ok(value) => Ok(value),
-            Err(source) if !needs_drop::<A>() => {
+            Err(source) if const { !needs_drop::<A>() } => {
                 let error = fields(source.er_input_error()).er_into_error();
                 Err(with_source(error, source))
             }
@@ -228,7 +236,7 @@ pub trait ErResultExt<Input = ()> {
     {
         match self.er_result_input() {
             Ok(value) => Ok(value),
-            Err(mut source) if !needs_drop::<A>() => {
+            Err(mut source) if const { !needs_drop::<A>() } => {
                 let error = fields(source.er_input_error_mut()).er_into_error();
                 Err(with_source(error, source))
             }
@@ -250,7 +258,7 @@ pub trait ErResultExt<Input = ()> {
     {
         match self.er_result_input() {
             Ok(value) => Ok(value),
-            Err(source) if !needs_drop::<A>() => {
+            Err(source) if const { !needs_drop::<A>() } => {
                 let error = fields(&source).er_into_error();
                 Err(with_source(error, source))
             }
@@ -344,20 +352,23 @@ pub trait ErValueExt {
 /// Collect successful values and add context to failures.
 pub trait ErIteratorExt<Mode, Input = ()>: Sized {
     type Ok;
+    type Err;
 
     /// Stop at the first error.
     #[track_caller]
     fn er_collect_until_err<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
         C: FromIterator<Self::Ok>, // Got `!`? Put `let _: Vec<_> =` in front
-        A: Error + 'static;
+        A: Error + 'static,
+        Self::Err: ErInput<Input>;
 
     /// Go through the whole iterator and keep every error, dropping the oks if anything fails.
     #[track_caller]
     fn er_collect_all<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
         C: FromIterator<Self::Ok>, // Got `!`? Put `let _: Vec<_> =` in front
-        A: Error + 'static;
+        A: Error + 'static,
+        Self::Err: ErInput<Input>;
 }
 
 /// For `.join()` and `catch_unwind`.
@@ -376,7 +387,7 @@ pub trait ErPanicExt<Mode> {
 /// For when you only have the panic itself, like in a `match` or a panic hook.
 pub trait ErPanicTextExt {
     /// `er_bail!(name, [panic.er_panic_text(), closed])` or `info.payload().er_panic_text()`
-    fn er_panic_text(self) -> String;
+    fn er_panic_text(&self) -> String;
 }
 
 /// Print, unwrap, split or share a Result holding a tree, a Wrap or an error with saved reports.
@@ -576,12 +587,26 @@ pub trait ErBorrowedPresentationExt<'a> {
     /// The whole report as text, leaves Ok alone.
     fn er_report<Input>(self) -> Result<Self::Ok, String>
     where
-        Self::Err: ErReportError<Input>;
+        Self: Sized,
+        Self::Err: ErReportError<Input>,
+    {
+        match self.er_tree() {
+            Ok(value) => Ok(value),
+            Err(tree) => Err(tree.er_report()),
+        }
+    }
 
     /// Save the failed tree as messages, leaves Ok alone.
     fn er_snapshot<Input>(self) -> Result<Self::Ok, ErSnapshot>
     where
-        Self::Err: ErReportError<Input>;
+        Self: Sized,
+        Self::Err: ErReportError<Input>,
+    {
+        match self.er_tree() {
+            Ok(value) => Ok(value),
+            Err(tree) => Err(tree.er_snapshot()),
+        }
+    }
 
     /// Get the Ok value, or panic with the whole report.
     ///
@@ -610,14 +635,6 @@ pub trait ErBorrowedPresentationExt<'a> {
     }
 }
 
-/// Borrow a tree from `&ErTree`, `&Arc<ErTree>`, etc.
-pub trait IntoErTreeRef<'a>: Sized {
-    type Error: 'a;
-
-    /// Borrow the tree.
-    fn into_er_tree_ref(self) -> &'a ErTree<Self::Error>;
-}
-
 /// Anything that can become a snapshot, a snapshot itself or a library's `(Error, String)`.
 pub trait IntoErSnapshot<Input = ()> {
     /// Take the saved entries out. Borrowed snapshots copy their entries.
@@ -644,11 +661,14 @@ pub trait IntoErSnapshot<Input = ()> {
 /// Turn an Option or Result into `ErTest`.
 pub trait ErTestExt<Input = ()> {
     type Ok;
+    type Err;
 
     /// `None` fails with "Option was None" and this line.
     /// When you call another test helper, a plain `?` keeps its line and `.er_test()?` adds this one too.
     #[track_caller]
-    fn er_test(self) -> ErTest<Self::Ok>;
+    fn er_test(self) -> ErTest<Self::Ok>
+    where
+        Self::Err: ErTestInput<Input>;
 }
 
 /// Turns an error or tree into a branch.
@@ -656,14 +676,16 @@ pub trait ErTestExt<Input = ()> {
     not(er_unsync),
     diagnostic::on_unimplemented(
         message = "`{Self}` should own its data and be `Send + Sync` to go below another error",
-        label = "if the top error holds an `Rc`, use `Arc` or er-unsync"
+        label = "if the top error holds an `Rc`, use `Arc` or er-unsync",
+        note = "for a generic `E`, write `E: Error + Send + Sync + 'static`"
     )
 )]
 #[cfg_attr(
     er_unsync,
     diagnostic::on_unimplemented(
         message = "`{Self}` should own its data to go below another error",
-        label = "use owned data, like a `String` instead of a `&str`"
+        label = "use owned data, like a `String` instead of a `&str`",
+        note = "for a generic `E`, write `E: Error + 'static`"
     )
 )]
 pub trait IntoErBranch<Input = ()> {
@@ -689,7 +711,7 @@ pub trait IntoErTree {
     #[track_caller]
     fn into_er_tree(self) -> ErTree<Self::Error>;
 
-    /// Pull the tree out of a Wrap (needed for `std_error` wraps so `.er()` and `.er_find()` see what's inside).
+    /// Pull the tree out of a Wrap. Use it before `.er()` on a `std_error` one, or `.er_find()` finds the Wrap but not your error in it.
     #[track_caller]
     fn er_tree(self) -> ErTree<Self::Error>
     where

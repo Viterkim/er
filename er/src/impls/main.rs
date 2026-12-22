@@ -1,9 +1,9 @@
+use crate::impls::presentation::report::render_level;
 use crate::impls::saved::{ErOwnedFailure, ReportText, append_saved_slices};
-use crate::render::report::write_report;
 use crate::{
-    ErBranch, ErFields, ErFromFields, ErInputMut, ErMainError, ErMainFailure, ErMainInput,
-    ErMainSource, ErReportError, ErSub, ErTree, IntoErBranch, IntoErSnapshot, IntoErTree,
-    IntoErTreeRef,
+    ErBranch, ErFields, ErFromFields, ErHoldsTree, ErInputMut, ErMainError, ErMainFailure,
+    ErMainInput, ErMainSource, ErReportError, ErSub, ErTree, IntoErBranch, IntoErSnapshot,
+    IntoErTree,
 };
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{error::Error, fmt, slice};
@@ -12,25 +12,25 @@ impl<E, X: ErMainInput<E>> From<X> for ErMainFailure<E> {
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn from(error: X) -> Self {
         Self {
-            tree: error.into_main_tree(),
+            tree: error.main_input(),
         }
     }
 }
 impl<E> ErMainSource for ErTree<E> {}
 impl<E> ErMainInput<E> for ErTree<E> {
-    fn into_main_tree(self) -> ErTree<E> {
+    fn main_input(self) -> ErTree<E> {
         self
     }
 }
 impl<E> ErMainSource for Box<ErTree<E>> {}
 impl<E> ErMainInput<E> for Box<ErTree<E>> {
-    fn into_main_tree(self) -> ErTree<E> {
+    fn main_input(self) -> ErTree<E> {
         *self
     }
 }
 impl<E: Error + 'static> ErMainSource for E {}
 impl<E: Error + 'static> ErMainInput<E> for E {
-    fn into_main_tree(self) -> ErTree<E> {
+    fn main_input(self) -> ErTree<E> {
         ErTree::from(self)
     }
 }
@@ -67,13 +67,12 @@ impl<E: ErReportError<()>> fmt::Debug for ErMainFailure<E> {
             }
 
             let (error, below) = only.stored_view();
-            return write_report(
-                formatter as &mut dyn fmt::Write,
+            return formatter.write_str(&render_level(
                 error,
                 below,
                 &saved,
                 only.src_location.or(report.src_location),
-            );
+            ));
         }
 
         fmt::Display::fmt(&report, formatter)
@@ -86,10 +85,10 @@ impl<E> IntoErTree for ErMainFailure<E> {
         self.tree
     }
 }
-impl<'a, E> IntoErTreeRef<'a> for &'a ErMainFailure<E> {
+impl<E> ErHoldsTree for ErMainFailure<E> {
     type Error = E;
 
-    fn into_er_tree_ref(self) -> &'a ErTree<E> {
+    fn held_tree(&self) -> &ErTree<E> {
         &self.tree
     }
 }

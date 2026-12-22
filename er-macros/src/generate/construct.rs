@@ -1,12 +1,11 @@
-use super::{allowed_lints, impl_scope, replace_self::ReplaceSelf};
+use super::{allowed_lints, impl_scope};
 use crate::fields::{FieldValue, option_inner, with_fields};
-use crate::input::{Case, Constructors, Field, Input, attrs::FieldDefault, format::FormatBody};
+use crate::input::{Case, Constructors, Field, Input, attrs::FieldDefault};
 use crate::names::{binding, is_snake_case, plain, shield_bindings, snake_case};
 use proc_macro2::{Delimiter, Group, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote, quote_spanned};
 use std::collections::HashSet;
 use syn::spanned::Spanned as _;
-use syn::visit_mut::VisitMut as _;
 use syn::{GenericParam, Generics, Ident, Path};
 
 struct DefaultCase<'a> {
@@ -15,36 +14,27 @@ struct DefaultCase<'a> {
     arguments: Vec<Ident>,
 }
 
-pub fn implementations(
-    input: &Input<'_>,
-    with_fields: bool,
-    bindings: &mut Vec<Ident>,
-) -> syn::Result<(TokenStream, TokenStream)> {
+pub fn implementations(input: &Input<'_>, with_fields: bool) -> syn::Result<TokenStream> {
     if input.options.no_new {
-        return Ok((TokenStream::new(), TokenStream::new()));
+        return Ok(TokenStream::new());
     }
 
     let mut field_names = Vec::new();
     let (mut methods, default_case) = methods(input, &mut field_names)?;
     let (mut defaults, fields) = if with_fields {
-        from_fields(
-            input,
-            &input.options.er_path,
-            default_case.as_ref(),
-            bindings,
-        )
+        from_fields(input, &input.options.er_path, default_case.as_ref())
     } else {
         (TokenStream::new(), TokenStream::new())
     };
 
-    if field_names.is_empty() {
-        defaults.extend(fields);
-        return Ok((defaults, methods));
+    methods.extend(fields);
+    if !field_names.is_empty() {
+        let shields = shield_bindings(&field_names.iter().collect::<Vec<_>>());
+        methods = impl_scope(input.item, [shields, methods]);
     }
 
-    methods.extend(fields);
-    defaults.extend(scoped(input, &field_names, methods));
-    Ok((defaults, TokenStream::new()))
+    defaults.extend(methods);
+    Ok(defaults)
 }
 
 fn methods<'a>(
@@ -79,6 +69,12 @@ fn methods<'a>(
         };
         let (doc, method, target) = if let Some(variant) = case.variant {
             let text = snake_case(&plain(variant));
+            if plain(variant) == text {
+                return Err(syn::Error::new_spanned(
+                    variant,
+                    "a lowercase variant has the same name as its constructor, use `UpperCase` or put `#[er(no_new)]` on it",
+                ));
+            }
             if !method_names.insert(text.clone()) || variants.contains(&text) {
                 return Err(syn::Error::new_spanned(
                     variant,
@@ -213,7 +209,6 @@ fn from_fields(
     input: &Input<'_>,
     er_path: &Path,
     default_case: Option<&DefaultCase<'_>>,
-    bindings: &mut Vec<Ident>,
 ) -> (TokenStream, TokenStream) {
     let Some(default_case) = default_case else {
         return (TokenStream::new(), TokenStream::new());
@@ -250,24 +245,14 @@ fn from_fields(
     let where_clause = where_with(&generics, &bounds);
 
     let pattern = tuple_input(arguments);
-    let defaults = from_defaults(input, case, er_path, bindings, &fields);
+    let defaults = from_defaults(input, case, er_path, &fields);
     let form = if modes.is_empty() {
         TokenStream::new()
     } else {
         let form = form_with(quote!(#er_path::er_internal::ErFields), er_path, &modes);
         quote!(, #form)
     };
-    let field_target = if fields.is_empty() && !input.names.contains("Self") {
-        quote! {
-            impl #impl_generics #er_path::er_internal::ErFieldsFor<#name #type_generics>
-                for #er_path::er_internal::ErFieldInput<()> #where_clause {}
-        }
-    } else {
-        field_target(input, er_path, &form, &modes)
-    };
-
     let fields = quote! {
-        #field_target
         #[automatically_derived]
         impl #impl_generics #er_path::er_internal::ErFromFields<#payload #form> for #name #type_generics #where_clause {
             #[inline]
@@ -279,81 +264,6 @@ fn from_fields(
     };
 
     (defaults, fields)
-}
-
-fn has_user_code(input: &Input<'_>) -> bool {
-    input.cases.iter().any(|case| {
-        let formats = &case.formats;
-        let function = [
-            &formats.shared,
-            &formats.display,
-            &formats.display_alt,
-            &formats.debug,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|format| match format {
-            FormatBody::Function(_) => true,
-            FormatBody::Template(_) => false,
-        });
-        let expression = case
-            .fields
-            .iter()
-            .filter_map(|field| field.options.default.as_ref())
-            .any(|default| match default {
-                FieldDefault::Expression(_) => true,
-                FieldDefault::Trait => false,
-            });
-
-        function || expression
-    })
-}
-
-pub fn scoped(input: &Input<'_>, field_names: &[Ident], items: TokenStream) -> TokenStream {
-    // A field named `check` imports `drop as check`. Keep it out of user code like `#[er(default = check())]`.
-    let shields = shield_bindings(field_names);
-    if has_user_code(input) {
-        impl_scope(input.item, [shields, items])
-    } else {
-        [shields, items].into_iter().collect()
-    }
-}
-
-fn field_target(
-    input: &Input<'_>,
-    er_path: &Path,
-    form: &TokenStream,
-    modes: &[Ident],
-) -> TokenStream {
-    let name = &input.item.ident;
-    let (_, type_generics, _) = input.item.generics.split_for_impl();
-    let target = quote!(#name #type_generics);
-    let payload = binding(&input.names, "__ErFields");
-
-    let mut generics = input.item.generics.clone();
-    if input.names.contains("Self") {
-        let original = syn::parse_quote!(#target);
-        ReplaceSelf {
-            original: &original,
-        }
-        .visit_generics_mut(&mut generics);
-    }
-    for parameter in [&payload].into_iter().chain(modes) {
-        generics
-            .params
-            .push(GenericParam::Type(parameter.clone().into()));
-    }
-    let (impl_generics, _, _) = generics.split_for_impl();
-    let predicates = generics
-        .where_clause
-        .iter()
-        .flat_map(|clause| &clause.predicates);
-
-    quote! {
-        impl #impl_generics #er_path::er_internal::ErFieldsFor<#target #form>
-            for #er_path::er_internal::ErFieldInput<#payload>
-        where #(#predicates,)* #target: #er_path::er_internal::ErFromFields<#payload #form> {}
-    }
 }
 
 fn strip_parens(mut ty: &syn::Type) -> &syn::Type {
@@ -488,7 +398,6 @@ pub fn from_defaults(
     input: &Input<'_>,
     case: &Case<'_>,
     er_path: &Path,
-    bindings: &mut Vec<Ident>,
     fields: &[(usize, &Field<'_>)],
 ) -> TokenStream {
     let defaults = fields
@@ -496,19 +405,20 @@ pub fn from_defaults(
         .filter(|(_, field)| field.options.default.is_some())
         .count();
 
-    (0..defaults)
-        .map(|given| {
-            let (supplied, omitted) = fields.split_at(fields.len() - defaults + given);
-            from_some_defaults(input, case, er_path, bindings, given, supplied, omitted)
-        })
-        .collect()
+    let mut impls = TokenStream::new();
+    for given in 0..defaults {
+        let (supplied, omitted) = fields.split_at(fields.len() - defaults + given);
+        impls.extend(from_some_defaults(
+            input, case, er_path, given, supplied, omitted,
+        ));
+    }
+    impls
 }
 
 fn from_some_defaults(
     input: &Input<'_>,
     case: &Case<'_>,
     er_path: &Path,
-    bindings: &mut Vec<Ident>,
     given: usize,
     supplied: &[(usize, &Field<'_>)],
     omitted: &[(usize, &Field<'_>)],
@@ -586,7 +496,6 @@ fn from_some_defaults(
     let tracking = caller_tracking(case);
     let payload = tuple_input(&types);
     let pattern = tuple_input(&arguments);
-    bindings.extend(arguments);
 
     let form = form_with(
         quote!(#er_path::er_internal::ErDefaults<#given>),
@@ -594,10 +503,8 @@ fn from_some_defaults(
         &modes,
     );
     let form = quote!(, #form);
-    let field_target = field_target(input, er_path, &form, &modes);
 
     quote! {
-        #field_target
         #[automatically_derived]
         impl #impl_generics #er_path::er_internal::ErFromFields<#payload #form> for #name #type_generics #where_clause {
             #[inline]

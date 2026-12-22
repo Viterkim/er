@@ -1,0 +1,20 @@
+error[E0277]: er can't add context to `Box<dyn Any + Send>`
+ --> tests/fail/join_context.rs:7:38
+  |
+7 |     std::thread::spawn(|| ()).join().er(())
+  |                                      ^^ an error has to own its data, be `Send + Sync` and come from the same er version. If it's just a value like `Err(85)`, use `.er_val(|v| v)`
+  |
+  = help: the trait `er::er_internal::ErInput` is not implemented for `Box<dyn Any + Send>`
+  = note: if it's an `ErTree`, its top isn't `Send + Sync`, or it comes from another version of er (`cargo tree -d` shows you). Don't `.er_val()` it, you'd lose what's below
+  = note: for `.join()` or `catch_unwind` use `.er_panic(name)`
+  = note: in a function that takes any error, use `error: impl IntoErBranch`, or `E: Error + Send + Sync + 'static` for a generic `E`. For your user's `E`, see `er_lib_callback!`
+  = note: an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync)
+note: required by a bound in `er::ErContextExt::er`
+ --> $ER/src/traits.rs
+  |
+  | pub trait ErContextExt<Mode, Input = ()> {
+...
+  |     fn er<A>(self, error: impl ErMake<A, Mode>) -> ErResult<Self::Ok, A>
+...
+  |         Self::Err: ErInput<Input>;
+  |                    ^^^^^^^^^^^^^^ required by this bound in `ErContextExt::er`

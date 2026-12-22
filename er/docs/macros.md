@@ -25,11 +25,11 @@ ModeErr::missing();
 ModeErr::unknown("turbo");
 ```
 
-The arguments follow field order. Here `"settings"` becomes a `String`, and `85` becomes whatever type `account` is. You can add `#[er(exact)]` on a field if you want its exact type, no `Into`.
+The arguments follow field order. Here `"settings"` becomes a `String`, and `85` becomes whatever type `account` is. You can add `#[er(exact)]` on a field if you want its exact type, no `Into`. Numbers, `bool` and `char` are always exact (or Rust can't tell what `85` is), so if you have a `u32` for a `u64` field it's `.er(u64::from(account))`.
 
 You can change `query` to an `Option<String>` and `FindErr::new("settings", 85)` still works. You can pass what you'd pass for a `String`, or the whole Option.
 
-With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, `new` still needs all of them. Putting `#[er(default)]` on an enum variant lets `.er(..)` and `er_bail!(..)` build that variant the same way.
+With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, `new` still needs all of them. Putting `#[er(default)]` on an enum variant lets `.er(..)` and `er_bail!(..)` build that variant the same way, but then you can't see which variant it is when you read it.
 
 `#[er(src_location)]` fills a `Location` for you, even with the `src_locations` feature off. `.er(..)`, `new` and `er_bail!` all fill it with the line you called them from. (`.er(MyErr::new)` gives you a line from inside of Rust itself though, so you want to pass the fields there.)
 
@@ -84,6 +84,9 @@ impl IntoResponse for HandlerErrWrap {
             HandlerErr::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
 
+        // Your log gets the whole report, the user only the top
+        error!("{}", self.tree.er_report());
+
         (status, self.tree.top.to_string()).into_response()
     }
 }
@@ -91,7 +94,7 @@ impl IntoResponse for HandlerErrWrap {
 
 Wrap and its Results still work with `.er()` and `.er_report()`. `.into()` works too, from a plain error or a tree.
 
-If the foreign API needs Display/Debug on the Wrap itself, add `output = report` or `output = top` (Axum doesn't care).
+If the foreign API needs Display/Debug on the Wrap itself, add `output = report` (the whole tree) or `output = top` (only your error). Most crates that want you to impl their trait on your type don't care about std_error (like axum) so don't do it if you don't have to.
 
 ## Source
 
@@ -178,7 +181,7 @@ You can also use a formatting fn instead of a string for all of these, like `#[e
 
 ## Wrap with std_error
 
-! WARNING ! Only add `std_error` with `output` if the foreign trait needs `Error` on the Wrap itself (Axum doesn't). When that Wrap comes back it's just one more `Error` to er, so take the tree out first with `.er_tree()` or `.er_find()` won't see the errors inside it!
+! WARNING ! Only add `std_error` with `output` if the foreign trait needs `Error` on the Wrap itself (Axum doesn't).
 
 ```rust
 #[derive(Er)]
@@ -191,7 +194,7 @@ pub fn handler(input: &str) -> Result<u16, HandlerError> {
 }
 ```
 
-When you get its Result back, you can pull the tree out with `.er_tree()` and use the normal methods:
+In your tree it's a `HandlerError`, so `.er_find::<HandlerErr>()` doesn't find it. Use `.er_tree()` first and you have the normal tree again:
 
 ```rust
 #[derive(Er)]
@@ -203,3 +206,5 @@ pub fn request(input: &str) -> ErResult<u16, RequestErr> {
     handler(input).er_tree().er(input)
 }
 ```
+
+`output = top` doesn't hide the errors below, loggers can still get them with `source()`.

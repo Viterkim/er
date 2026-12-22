@@ -6,7 +6,7 @@ Design typed errors around what your caller cares about, not what errors you get
 
 ```toml
 [dependencies]
-er = "0.13"
+er = "0.14"
 ```
 
 [Full examples / usage patterns](er/docs/examples.md)
@@ -81,7 +81,7 @@ pub struct PortErr {
 
 ```text
 // er
-PortErr { input: "aint_even_a_number_cmon_man" } @ examples/er_context.rs:8:35
+PortErr { input: "aint_even_a_number_cmon_man" } @ examples/er_context.rs:8:37
 `- invalid digit found in string
 
 // thiserror
@@ -122,7 +122,7 @@ pub struct PortErr;
 
 ```text
 // er
-PortErr @ examples/er_no_context.rs:7:35
+PortErr @ examples/er_no_context.rs:7:37
 `- invalid digit found in string
 
 // thiserror
@@ -353,7 +353,7 @@ Simple api with examples/patterns for all cases (for humans), with do's and don'
 If you've got a platform that uses Rc/RefCell (single threaded embassy etc) you can use `er-unsync` (name it `er` so the derives can find it).
 
 ```toml
-er = { package = "er-unsync", version = "0.13" }
+er = { package = "er-unsync", version = "0.14" }
 ```
 
 ## Docs
@@ -376,7 +376,7 @@ er = { package = "er-unsync", version = "0.13" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.13.0/er/)
+[Docs.rs](https://docs.rs/er/0.14.0/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 

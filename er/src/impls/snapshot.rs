@@ -3,14 +3,14 @@ use crate::ErSavedKind;
 #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
 use crate::ErShared;
 use crate::ErSub;
+use crate::impls::presentation::report::ReportBuffer;
 #[cfg(feature = "stack_traces")]
 use crate::impls::saved::ShortTrace;
-use crate::lines;
-use crate::render::{REPORT_CAPACITY, report::ReportRows};
+use crate::render::{MAX_GUTTER_DEPTH, REPORT_CAPACITY, report::ReportRows};
 use crate::walk::ErEvents;
 use crate::{
-    ErBoxedInput, ErLineError, ErReportError, ErSaved, ErSnapshot, ErSnapshotEntry, ErSrcLocation,
-    ErTree, ErWalkItem, InternalSnapshotReportRef, IntoErSnapshot,
+    ErBoxedInput, ErReportError, ErSaved, ErSnapshot, ErSnapshotEntry, ErSrcLocation, ErTree,
+    ErWalkItem, InternalSnapshotReportRef, IntoErSnapshot,
 };
 use crate::{ErSnapshotLocation, ErSnapshotRow};
 #[cfg(feature = "stack_traces")]
@@ -74,17 +74,14 @@ impl ErSnapshot {
             .unwrap_or("")
     }
 
-    /// The saved report a line at a time, without line endings. Only formats once.
-    pub fn for_each_line(&self, emit: impl FnMut(&str)) -> fmt::Result {
-        lines::for_each_line(&self.internal_report(), emit)
+    /// The saved report a line at a time, without line endings.
+    pub fn for_each_line(&self, emit: impl FnMut(&str)) {
+        self.er_report().lines().for_each(emit);
     }
 
     /// Like `for_each_line()`, but the callback can fail.
-    pub fn try_for_each_line<X>(
-        &self,
-        emit: impl FnMut(&str) -> Result<(), X>,
-    ) -> Result<(), ErLineError<X>> {
-        lines::try_for_each_line(&self.internal_report(), emit)
+    pub fn try_for_each_line<X>(&self, emit: impl FnMut(&str) -> Result<(), X>) -> Result<(), X> {
+        self.er_report().lines().try_for_each(emit)
     }
 
     pub(crate) fn push_save(&mut self, saved: ErSaved) {
@@ -212,7 +209,7 @@ shared_presentation!(Arc, (), ErBoxedInput);
 shared_presentation!(ErShared, (), ErBoxedInput);
 
 impl ErSnapshot {
-    fn from_events(mut walk: ErEvents<'_>) -> Self {
+    pub(crate) fn from_events(mut walk: ErEvents<'_>) -> Self {
         let mut rows = Vec::with_capacity(walk.size_hint().0);
         let mut scratch = String::new();
         let mut traces = TraceCache::default();
@@ -315,8 +312,11 @@ impl InternalSnapshotReportRef<'_> {
         let mut capacity = 0usize;
         let valid = self.check_entries(|entry| {
             let message = entry.message.trim_end_matches(['\r', '\n']);
-            capacity = capacity
-                .saturating_add(message.len() + entry.depth * 3 + usize::from(entry.depth != 0));
+            capacity = capacity.saturating_add(
+                message.len()
+                    + entry.depth.min(MAX_GUTTER_DEPTH) * 3
+                    + usize::from(entry.depth != 0),
+            );
         });
         if !valid {
             return String::from("ER_INVALID_SNAPSHOT");
@@ -333,7 +333,11 @@ impl InternalSnapshotReportRef<'_> {
         }
 
         let mut report = String::with_capacity(capacity);
-        if self.write_rows(&mut report).is_err() {
+        let mut buffer = ReportBuffer {
+            text: &mut report,
+            location_bytes: 0,
+        };
+        if self.write_rows(&mut buffer).is_err() {
             report.clear();
             report.push_str("ER_FMT_FAILED");
         }
@@ -390,7 +394,7 @@ impl InternalSnapshotReportRef<'_> {
         true
     }
 
-    fn write_rows(&self, writer: &mut dyn fmt::Write) -> fmt::Result {
+    fn write_rows(&self, writer: &mut (impl fmt::Write + ?Sized)) -> fmt::Result {
         let mut rows = ReportRows::new(writer);
         let rooted = match self.rows.first() {
             Some(ErSnapshotRow::Error(_)) => true,
@@ -437,6 +441,6 @@ impl InternalSnapshotReportRef<'_> {
 }
 impl fmt::Display for InternalSnapshotReportRef<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.write_to(formatter)
+        formatter.write_str(&self.render_string())
     }
 }

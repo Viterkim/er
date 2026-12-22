@@ -29,18 +29,39 @@ pub trait ErShareable: Error + 'static {}
 #[cfg(er_unsync)]
 impl<E: Error + 'static> ErShareable for E {}
 
-trait ErSharedRoot {
+/// A shared tree without its type. `Input` is only there so a boxed top can have its own impl.
+// Everything goes through here, so a program that never shares a tree doesn't get any of the code for it.
+trait ErSharedRoot<Input> {
     fn view(&self) -> (&StoredError, &[ErSub]);
 
     fn into_sub(self: Shared<Self>) -> Vec<ErSub>;
+
+    fn drop_root(self: Shared<Self>);
 }
-impl<E: ErShareable> ErSharedRoot for ErTree<E> {
+impl<E: ErShareable> ErSharedRoot<()> for ErTree<E> {
     fn view(&self) -> (&StoredError, &[ErSub]) {
         (&self.top, &self.sub)
     }
 
     fn into_sub(self: Shared<Self>) -> Vec<ErSub> {
         Shared::into_inner(self).map_or_else(Vec::new, tree_sub)
+    }
+
+    fn drop_root(self: Shared<Self>) {
+        drop_shared(self.into_sub());
+    }
+}
+impl<E: BoxedShareable> ErSharedRoot<ErBoxedInput> for ErTree<E> {
+    fn view(&self) -> (&StoredError, &[ErSub]) {
+        (self.top.stored(), &self.sub)
+    }
+
+    fn into_sub(self: Shared<Self>) -> Vec<ErSub> {
+        Shared::into_inner(self).map_or_else(Vec::new, tree_sub)
+    }
+
+    fn drop_root(self: Shared<Self>) {
+        drop_shared(self.into_sub());
     }
 }
 
@@ -50,101 +71,78 @@ fn tree_sub<E>(tree: ErTree<E>) -> Vec<ErSub> {
 
     drop(top);
 
-    sub
+    sub.into()
+}
+
+/// Take each shared root before its wrapper drops so a long chain uses one stack frame.
+fn drop_shared(mut pending: Vec<ErSub>) {
+    while let Some(item) = pending.pop() {
+        let ErSub::Branch(mut branch) = item else {
+            continue;
+        };
+        append_sub(&mut pending, &mut branch.sub);
+
+        if let ErValueStorage::Shared(shared) = &mut branch.error.storage
+            && let Some(root) = shared.root.take()
+        {
+            append_sub(&mut pending, &mut root.into_sub());
+        }
+    }
 }
 
 #[cfg(not(er_unsync))]
-type Root = dyn ErSharedRoot + Send + Sync;
+type Root<Input> = dyn ErSharedRoot<Input> + Send + Sync;
 #[cfg(er_unsync)]
-type Root = dyn ErSharedRoot;
+type Root<Input> = dyn ErSharedRoot<Input>;
 
 #[cfg(not(er_unsync))]
-trait BoxedShareable: ErReportError<ErBoxedInput> + Send + Sync + Sized {
-    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot;
-}
-#[cfg(not(er_unsync))]
-impl BoxedShareable for ErBoxError {
-    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
-        SharedRoot::Boxed(tree)
-    }
-}
-
-#[cfg(er_unsync)]
-trait BoxedShareable: ErReportError<ErBoxedInput> + Sized {
-    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot;
+trait BoxedShareable: ErReportError<ErBoxedInput> + Send + Sync {
+    fn stored(&self) -> &StoredError;
 }
 #[cfg(er_unsync)]
-impl BoxedShareable for ErBoxError {
-    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
-        SharedRoot::Boxed(tree)
-    }
+trait BoxedShareable: ErReportError<ErBoxedInput> {
+    fn stored(&self) -> &StoredError;
 }
+macro_rules! boxed_shareable {
+    ($($error:ty)*) => {
+        $(impl BoxedShareable for $error {
+            fn stored(&self) -> &StoredError {
+                &**self
+            }
+        })*
+    };
+}
+boxed_shareable!(ErBoxError);
 #[cfg(er_unsync)]
-impl BoxedShareable for Box<dyn Error + Send + Sync + 'static> {
-    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
-        SharedRoot::BoxedSendSync(tree)
-    }
-}
-#[cfg(er_unsync)]
-impl BoxedShareable for Box<dyn Error + Send + 'static> {
-    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
-        SharedRoot::BoxedSend(tree)
-    }
-}
-#[cfg(er_unsync)]
-impl BoxedShareable for Box<dyn Error + Sync + 'static> {
-    fn into_shared_root(tree: Shared<ErTree<Self>>) -> SharedRoot {
-        SharedRoot::BoxedSync(tree)
-    }
-}
+boxed_shareable!(
+    Box<dyn Error + Send + Sync + 'static>
+    Box<dyn Error + Send + 'static>
+    Box<dyn Error + Sync + 'static>
+);
 
 enum SharedRoot {
-    Typed(Shared<Root>),
-    Boxed(Shared<ErTree<ErBoxError>>),
-    #[cfg(er_unsync)]
-    BoxedSendSync(Shared<ErTree<Box<dyn Error + Send + Sync + 'static>>>),
-    #[cfg(er_unsync)]
-    BoxedSend(Shared<ErTree<Box<dyn Error + Send + 'static>>>),
-    #[cfg(er_unsync)]
-    BoxedSync(Shared<ErTree<Box<dyn Error + Sync + 'static>>>),
+    Typed(Shared<Root<()>>),
+    Boxed(Shared<Root<ErBoxedInput>>),
 }
 impl SharedRoot {
     fn view(&self) -> (&StoredError, &[ErSub]) {
         match self {
             Self::Typed(root) => root.view(),
-            Self::Boxed(tree) => (&*tree.top, &tree.sub),
-            #[cfg(er_unsync)]
-            Self::BoxedSendSync(tree) => (&*tree.top, &tree.sub),
-            #[cfg(er_unsync)]
-            Self::BoxedSend(tree) => (&*tree.top, &tree.sub),
-            #[cfg(er_unsync)]
-            Self::BoxedSync(tree) => (&*tree.top, &tree.sub),
+            Self::Boxed(root) => root.view(),
         }
     }
 
     fn into_sub(self) -> Vec<ErSub> {
         match self {
             Self::Typed(root) => root.into_sub(),
-            Self::Boxed(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
-            #[cfg(er_unsync)]
-            Self::BoxedSendSync(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
-            #[cfg(er_unsync)]
-            Self::BoxedSend(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
-            #[cfg(er_unsync)]
-            Self::BoxedSync(tree) => Shared::into_inner(tree).map_or_else(Vec::new, tree_sub),
+            Self::Boxed(root) => root.into_sub(),
         }
     }
 
     fn address(&self) -> usize {
         match self {
             Self::Typed(root) => Shared::as_ptr(root).cast::<()>().addr(),
-            Self::Boxed(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
-            #[cfg(er_unsync)]
-            Self::BoxedSendSync(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
-            #[cfg(er_unsync)]
-            Self::BoxedSend(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
-            #[cfg(er_unsync)]
-            Self::BoxedSync(tree) => Shared::as_ptr(tree).cast::<()>().addr(),
+            Self::Boxed(root) => Shared::as_ptr(root).cast::<()>().addr(),
         }
     }
 }
@@ -164,23 +162,10 @@ impl ErSharedBranch {
 }
 impl Drop for ErSharedBranch {
     fn drop(&mut self) {
-        let Some(root) = self.root.take() else {
-            return;
-        };
-        let mut pending = root.into_sub();
-
-        // Take each shared root before its wrapper drops so a long chain uses one stack frame.
-        while let Some(item) = pending.pop() {
-            let ErSub::Branch(mut branch) = item else {
-                continue;
-            };
-            append_sub(&mut pending, &mut branch.sub);
-
-            if let ErValueStorage::Shared(shared) = &mut branch.error.storage
-                && let Some(root) = shared.root.take()
-            {
-                append_sub(&mut pending, &mut root.into_sub());
-            }
+        match self.root.take() {
+            Some(SharedRoot::Typed(root)) => root.drop_root(),
+            Some(SharedRoot::Boxed(root)) => root.drop_root(),
+            None => {}
         }
     }
 }
@@ -195,9 +180,9 @@ impl<E> ErTree<E> {
     }
 
     /// Whether this tree is `failure` or has that same shared tree below it.
-    pub fn er_contains_shared<T: 'static>(&self, failure: &ErSharedTree<T>) -> bool
+    pub fn er_contains_shared<T: 'static, Input>(&self, failure: &ErSharedTree<T>) -> bool
     where
-        E: 'static,
+        E: ErReportError<Input>,
     {
         let tree = Shared::as_ptr(&failure.tree);
         if TypeId::of::<E>() == TypeId::of::<T>() && ptr::addr_eq(self, tree) {
@@ -205,7 +190,16 @@ impl<E> ErTree<E> {
         }
 
         let target = tree.cast::<()>().addr();
-        ErBranches::once(&self.sub).any(|branch| branch.error.shared_address() == Some(target))
+        let mut branches = ErBranches::once(&self.sub);
+        branches.open_sources(self.top.as_error());
+        while let Some(branch) = branches.next() {
+            if branch.error.shared_address() == Some(target) {
+                return true;
+            }
+            branches.open_sources(branch.error.as_error());
+        }
+
+        false
     }
 }
 
@@ -331,7 +325,7 @@ impl<E: BoxedShareable> IntoErBranch<ErBoxedInput> for ErSharedTree<E> {
     }
 
     fn into_er_branch(self) -> ErBranch {
-        shared_branch(self.tree, E::into_shared_root)
+        shared_branch(self.tree, |tree| SharedRoot::Boxed(tree))
     }
 }
 

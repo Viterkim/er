@@ -32,7 +32,7 @@ pub fn expand(
     let bind = macro_bindings(quote!(#top #(#results),*));
     let ok = bind("ok");
     let errors = bind("err");
-    let shield = shield_bindings([&ok, &errors]);
+    let shield = shield_bindings(&[&ok, &errors]);
 
     if er_add::short_list(results.len()) {
         let helper = format_ident!("all_values_{}", results.len());
@@ -42,8 +42,6 @@ pub fn expand(
         });
 
         return Ok(quote! {{
-            use #er_path::er_internal::ErWrappedFallback as _;
-
             #shield
             let mut #errors = ::core::default::Default::default();
             match #er_path::er_internal::aggregate::#helper(#(#items),*) {
@@ -51,7 +49,7 @@ pub fn expand(
                 ::core::option::Option::None => ::core::result::Result::Err(
                     #er_path::er_internal::aggregate::tree_from_branches(
                         #errors,
-                        #er_path::er_internal::aggregate::ErBatchTop::into_batch_top(#top),
+                        { use #er_path::er_internal::aggregate::ErBatchTop as _; #er_path::er_internal::ErNew(#top).into_batch_top() },
                     ),
                 ),
             }
@@ -64,7 +62,7 @@ pub fn expand(
         // The match arm drops each item's temps before the next one runs, so two `borrow_mut()` don't panic.
         quote_spanned!(span=>
             match () {
-                () => #er_path::er_internal::ErMacroItem(#result, ::core::marker::PhantomData).item(0),
+                () => (#er_path::er_internal::aggregate::branch_item)(#result),
             }
         )
     });
@@ -75,7 +73,7 @@ pub fn expand(
         let values: Vec<_> = (0..results.len())
             .map(|index| format_ident!("__er_value_{index}"))
             .collect();
-        let shields = shield_bindings(&values);
+        let shields = shield_bindings(&values.iter().collect::<Vec<_>>());
         let types = values
             .iter()
             .map(|_| quote!(::core::result::Result<_, #er_path::ErBranch>));
@@ -97,15 +95,13 @@ pub fn expand(
     };
 
     Ok(quote! {{
-        use #er_path::er_internal::ErWrappedFallback as _;
-
         #shield
         match #gathered {
             ::core::result::Result::Ok(#ok) => ::core::result::Result::Ok(#ok),
             ::core::result::Result::Err(#errors) => ::core::result::Result::Err(
                 #er_path::er_internal::aggregate::tree_from_branches(
                     #errors,
-                    #er_path::er_internal::aggregate::ErBatchTop::into_batch_top(#top),
+                    { use #er_path::er_internal::aggregate::ErBatchTop as _; #er_path::er_internal::ErNew(#top).into_batch_top() },
                 ),
             ),
         }

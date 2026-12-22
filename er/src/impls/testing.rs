@@ -3,16 +3,15 @@ use crate::ErBoxedInput;
 use crate::ErSub;
 use crate::aggregate::ErAggregateItems;
 use crate::internal::caller_location;
-use crate::lines;
 use crate::{
-    ErAllItem, ErBranch, ErFields, ErFlat, ErFromFields, ErInput, ErLineError, ErSaveInput, ErTest,
-    ErTestError, ErTestExt, ErTestFailure, ErTestInput, ErTestOptionNone, ErTestUnexpectedOk,
+    ErAllItem, ErBranch, ErFields, ErFlat, ErFromFields, ErInput, ErSaveInput, ErTest, ErTestError,
+    ErTestExt, ErTestFailure, ErTestInput, ErTestOptionNone, ErTestSource, ErTestUnexpectedOk,
     ErTestUnit, ErTestWrongErr, ErTree, IntoErBranch, IntoErTree,
 };
 #[cfg(feature = "macros")]
 use crate::{
-    ErBail, ErBailBranches, ErBailFields, ErBailRoot, ErBailTestTop, ErBailTree, ErReady,
-    ErWithReport,
+    ErAssertInput, ErBail, ErBailBranches, ErBailFields, ErBailRoot, ErBailTestTop, ErBailTree,
+    ErNew, ErReady, ErWithReport,
 };
 use alloc::string::String;
 #[cfg(feature = "macros")]
@@ -36,41 +35,39 @@ fn test_root<P: ErInput<Input>, Input>(input: P) -> ErBranch {
 #[cfg(feature = "macros")]
 impl<P: ErInput<Mode>, Mode> ErBailTestTop<(ErReady, Mode)> for P {
     #[track_caller]
-    fn into_test_branch(self, _: u8) -> ErBranch {
+    fn into_test_branch(self) -> ErBranch {
         test_root(self)
     }
 }
 #[cfg(feature = "macros")]
 impl ErBailTestTop<ErTestUnit> for () {
     #[track_caller]
-    fn into_test_branch(self, _: u8) -> ErBranch {
+    fn into_test_branch(self) -> ErBranch {
         ErTree::from(ErTestError).into_er_branch()
     }
 }
 #[cfg(feature = "macros")]
-impl<F: FnOnce(()) -> P, P: ErBailTestTop<Mode, Tag>, Mode, Tag>
-    ErBailTestTop<(ErFields, Mode), Tag> for F
-{
+impl<F: FnOnce(()) -> P, P: ErBailTestTop<Mode>, Mode> ErBailTestTop<(ErFields, Mode)> for F {
     #[track_caller]
-    fn into_test_branch(self, tag: Tag) -> ErBranch {
-        self(()).into_test_branch(tag)
+    fn into_test_branch(self) -> ErBranch {
+        self(()).into_test_branch()
     }
 }
 #[cfg(feature = "macros")]
-impl<P: ErBailTestTop<Mode, Tag>, Kind, Mode, Tag: Default>
-    ErBailBranches<ErBailRoot<P, Kind>, ErTestFailure, (Mode, Tag)> for i32
+impl<P: ErBailTestTop<Mode>, Kind, Mode> ErBailBranches<ErBailRoot<P, Kind>, ErTestFailure, Mode>
+    for i32
 {
     type Top = ErBranch;
 
     #[track_caller]
     fn prepare(self, root: ErBailRoot<P, Kind>) -> (PhantomData<ErTestFailure>, ErTree<ErBranch>) {
-        let mut branch = root.0.into_test_branch(Tag::default());
+        let mut branch = root.0.into_test_branch();
         if branch.error.is_shared() {
             branch = ErTree::new(ErTestError, [branch]).into_er_branch();
         }
 
         let tree = ErTree {
-            sub: mem::take(&mut branch.sub),
+            sub: mem::take(&mut branch.sub).into(),
             ..ErTree::from_top(branch)
         };
         (PhantomData, tree)
@@ -81,7 +78,7 @@ impl ErBailTree<ErTestFailure> for ErTree<ErBranch> {
     #[track_caller]
     fn finish(self, _: PhantomData<ErTestFailure>) -> ErTestFailure {
         let mut branch = self.top;
-        branch.sub = self.sub;
+        branch.sub = self.sub.into();
         ErTestFailure::from_branch(branch)
     }
 }
@@ -113,13 +110,13 @@ impl ErTestFailure {
         let tree = if !branch.error.is_shared() && branch.error.is::<ErTestError>() && same_line {
             ErTree {
                 top: ErTestError,
-                sub: mem::take(&mut branch.sub),
+                sub: mem::take(&mut branch.sub).into(),
                 src_location: branch.src_location.or(here),
             }
         } else {
             ErTree {
                 top: ErTestError,
-                sub: alloc::vec![ErSub::Branch(branch)],
+                sub: alloc::vec![ErSub::Branch(branch)].into(),
                 src_location: here,
             }
         };
@@ -132,21 +129,10 @@ impl ErTestFailure {
     pub fn __er_expected<Input>(error: impl ErInput<Input>, expected: &'static str) -> Self {
         Self::new(ErTree::new(ErTestWrongErr { expected }, [error]))
     }
-
-    /// Only formats once, no line endings.
-    pub fn for_each_line(&self, emit: impl FnMut(&str)) -> fmt::Result {
-        lines::for_each_line(self, emit)
-    }
-
-    /// Like `for_each_line()`, but the callback can fail.
-    pub fn try_for_each_line<X>(
-        &self,
-        emit: impl FnMut(&str) -> Result<(), X>,
-    ) -> Result<(), ErLineError<X>> {
-        lines::try_for_each_line(self, emit)
-    }
 }
-impl<E: IntoErBranch> From<E> for ErTestFailure {
+#[diagnostic::do_not_recommend]
+impl<E: IntoErBranch> ErTestSource for E {}
+impl<E: ErTestSource> From<E> for ErTestFailure {
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn from(error: E) -> Self {
         Self::new(error)
@@ -199,6 +185,7 @@ impl IntoErTree for ErTestFailure {
         self.tree
     }
 }
+#[diagnostic::do_not_recommend]
 impl ErInput for ErTestFailure {
     type Error = ErTestError;
 
@@ -269,6 +256,7 @@ impl Error for ErTestWrongErr {}
 
 impl<T> ErTestExt for Option<T> {
     type Ok = T;
+    type Err = ErTestOptionNone;
 
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn er_test(self) -> ErTest<T> {
@@ -280,6 +268,7 @@ impl<T> ErTestExt for Option<T> {
 }
 impl<T> ErTestExt for ErFlat<T> {
     type Ok = T;
+    type Err = ErTestOptionNone;
 
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn er_test(self) -> ErTest<T> {
@@ -290,12 +279,14 @@ impl<T> ErTestExt for ErFlat<T> {
         }
     }
 }
+#[diagnostic::do_not_recommend]
 impl<E: ErInput<Input>, Input> ErTestInput<Input> for E {
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn into_er_test_failure(self) -> ErTestFailure {
         ErTestFailure::new(self)
     }
 }
+#[diagnostic::do_not_recommend]
 impl ErTestInput<ErTestUnit> for () {
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn into_er_test_failure(self) -> ErTestFailure {
@@ -305,11 +296,15 @@ impl ErTestInput<ErTestUnit> for () {
     }
 }
 
-impl<T, E: ErTestInput<Input>, Input> ErTestExt<Input> for Result<T, E> {
+impl<T, E, Input> ErTestExt<Input> for Result<T, E> {
     type Ok = T;
+    type Err = E;
 
     #[cfg_attr(feature = "src_locations", track_caller)]
-    fn er_test(self) -> ErTest<T> {
+    fn er_test(self) -> ErTest<T>
+    where
+        E: ErTestInput<Input>,
+    {
         match self {
             Ok(value) => Ok(value),
             Err(error) => Err(error.into_er_test_failure()),
@@ -361,5 +356,39 @@ impl<F: FnOnce() -> E, E: ErInput<ErBoxedInput>> ErBail<ErTestFailure, (ErBoxedI
     #[cfg_attr(feature = "src_locations", track_caller)]
     fn er_bail(self) -> ErTestFailure {
         ErTestFailure::new(self())
+    }
+}
+
+#[cfg(feature = "macros")]
+#[diagnostic::do_not_recommend]
+impl<E: ErInput<Input, Error = Top>, Input, Top: ?Sized> ErAssertInput<i32, Input, Top> for E {
+    fn top(&self, _: i32, _: PhantomData<Top>) -> &Top {
+        self.er_input_error()
+    }
+
+    #[track_caller]
+    fn wrong(self, _: i32, expected: &'static str) -> ErTestFailure {
+        ErTestFailure::__er_expected(self, expected)
+    }
+}
+
+#[cfg(feature = "macros")]
+impl<E> ErNew<ErTree<E>> {
+    // Without this the 85 in `err if err.code == 85` is just an `{integer}`.
+    pub fn __er_assert_top(&self) -> PhantomData<E> {
+        PhantomData
+    }
+}
+
+#[cfg(feature = "macros")]
+#[diagnostic::do_not_recommend]
+impl<E: Error + 'static> ErAssertInput<u8, (), E> for ErTree<E> {
+    fn top(&self, _: u8, _: PhantomData<E>) -> &E {
+        &self.top
+    }
+
+    #[track_caller]
+    fn wrong(self, _: u8, expected: &'static str) -> ErTestFailure {
+        ErTestFailure::__er_expected(self.er_report(), expected)
     }
 }

@@ -21,10 +21,7 @@ impl __er_alloc for u8 {}
 
 #[derive(Er)]
 #[er(wrap(output = top, std_error))]
-#[allow(non_upper_case_globals)]
-pub struct GenericResponse<__ErLineFailure: __er_alloc, const __er_emit: usize>(
-    pub __ErLineFailure,
-);
+pub struct GenericResponse<T: __er_alloc, const N: usize>(pub T);
 
 #[derive(Er)]
 #[er(wrap(output = top, std_error))]
@@ -36,17 +33,13 @@ pub fn main() {
     let text = String::from("borrowed");
     let tree = ErTree {
         top: BorrowedResponse { text: &text },
-        sub: Vec::new(),
+        sub: ErSubs::default(),
 
         src_location: None,
     };
     let wrapped = BorrowedResponseWrap::from(tree);
 
-    let mut lines = Vec::new();
-    wrapped
-        .for_each_line(|l| lines.push(l.to_owned()))
-        .unwrap();
-    let _ = wrapped.try_for_each_line(|_| Err(&text));
+    let _ = wrapped.to_string();
 
     let wrapped = GenericResponseWrap::from(ErTree::new(
         GenericResponse::<_, 85>::new(7u8),
@@ -54,7 +47,6 @@ pub fn main() {
     ));
     assert_eq!(wrapped.to_string(), "GenericResponse(7)");
     let _ = wrapped.er_snapshot();
-    let _ = wrapped.try_for_each_line(|_| Err(85));
 
     let local = __ErBranchRoot::from(LocalErr::new(std::rc::Rc::new(7)));
     assert!(local.er_report().to_string().contains("LocalErr(7)"));
@@ -71,7 +63,7 @@ pub fn main() {
     let foreign: &dyn compile_tests::BoundaryError = &wrapped;
     let _ = foreign.status_code();
     assert_eq!(foreign.to_string(), "ResponseErr");
-    assert!(foreign.source().is_none());
+    assert!(foreign.source().is_some_and(|below| below.is::<ErSubsSource>()));
     assert!(wrapped.er_report().contains("formatting"));
     let result = Err::<(), _>(wrapped).er_tree().er(BoundaryErr::new);
     assert!(result.is_err_and(|tree| tree.er_contains::<core::fmt::Error>()));

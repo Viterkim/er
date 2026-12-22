@@ -10,7 +10,7 @@ pub enum FieldMode {
     Censor,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceMode {
     Normal,
     Deref,

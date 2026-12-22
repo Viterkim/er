@@ -6,7 +6,7 @@ use crate::input::{
 };
 use crate::names::plain;
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned};
+use quote::{format_ident, quote, quote_spanned};
 use syn::{Data, Fields, Ident, Index, LitStr, Member, spanned::Spanned as _};
 
 pub fn display(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> TokenStream {
@@ -154,7 +154,7 @@ pub fn debug(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> To
             if matches!(kind, DebugArm::NamedField) {
                 let label = case_label(input, &type_name, case);
                 let fields = default_fields(input, case, field_locals);
-                let field = &fields[0];
+                let field = fields[0].entry();
                 quote!(#pattern => (#label, #field))
             } else {
                 let body = case_body(
@@ -168,7 +168,7 @@ pub fn debug(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> To
                 quote!(#pattern => return { #body })
             }
         });
-        return quote!(#er_path::er_internal::impls::format::debug_field(#formatter, match self { #(#arms),* }));
+        return quote!(#er_path::er_internal::debug_field(#formatter, match self { #(#arms),* }));
     }
 
     if tuple_count >= 2 {
@@ -177,7 +177,7 @@ pub fn debug(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> To
             if matches!(kind, DebugArm::TupleField) {
                 let label = case_label(input, &type_name, case);
                 let fields = default_fields(input, case, field_locals);
-                let field = &fields[0];
+                let field = fields[0].entry();
                 quote!(#pattern => (#label, #field))
             } else {
                 let body = case_body(
@@ -191,7 +191,7 @@ pub fn debug(input: &Input<'_>, formatter: &Ident, field_locals: &[Ident]) -> To
                 quote!(#pattern => return { #body })
             }
         });
-        return quote!(#er_path::er_internal::impls::format::debug_tuple_field(#formatter, match self { #(#arms),* }));
+        return quote!(#er_path::er_internal::debug_tuple_field(#formatter, match self { #(#arms),* }));
     }
 
     let arms = input.cases.iter().map(|case| {
@@ -309,7 +309,28 @@ fn literal_text(format: &Format) -> LitStr {
     LitStr::new(&text, format.literal.span())
 }
 
-fn default_fields(input: &Input<'_>, case: &Case<'_>, field_locals: &[Ident]) -> Vec<TokenStream> {
+struct Printed {
+    name: Option<LitStr>,
+    value: TokenStream,
+}
+impl Printed {
+    fn arguments(&self) -> TokenStream {
+        let (name, value) = (self.name.iter(), &self.value);
+        quote!(#(#name,)* #value)
+    }
+
+    fn entry(&self) -> TokenStream {
+        match &self.name {
+            Some(name) => {
+                let value = &self.value;
+                quote!((#name, #value))
+            }
+            None => self.value.clone(),
+        }
+    }
+}
+
+fn default_fields(input: &Input<'_>, case: &Case<'_>, field_locals: &[Ident]) -> Vec<Printed> {
     let mut fields = Vec::new();
     for (index, field) in case.fields.iter().enumerate() {
         if !field.printed_by_default() {
@@ -319,17 +340,19 @@ fn default_fields(input: &Input<'_>, case: &Case<'_>, field_locals: &[Ident]) ->
         let reference = if field.options.src_location && field.options.mode == FieldMode::Normal {
             let er_path = &input.options.er_path;
             let value = field_value(input, case, index, field_locals, false);
-            quote!(&#er_path::er_internal::impls::format::ShortLocation(#value))
+            quote!(&#er_path::er_internal::ShortLocation(#value))
         } else {
             field_value(input, case, index, field_locals, true)
         };
 
-        if let Some(name) = &field.item.ident {
-            let label = LitStr::new(&plain(name), name.span());
-            fields.push(quote!((#label, #reference)));
-        } else {
-            fields.push(reference);
-        }
+        fields.push(Printed {
+            name: field
+                .item
+                .ident
+                .as_ref()
+                .map(|name| LitStr::new(&plain(name), name.span())),
+            value: reference,
+        });
     }
 
     fields
@@ -349,18 +372,19 @@ pub fn default_body(
     }
 
     let er_path = &input.options.er_path;
-    if matches!(case.shape, Fields::Named(_)) {
-        if let [field] = fields.as_slice() {
-            return quote!(#er_path::er_internal::impls::format::debug_field(#formatter, (#label, #field)));
-        }
+    let named = matches!(case.shape, Fields::Named(_));
+    if fields.len() <= 4 {
+        let kind = if named { "named" } else { "tuple" };
+        let print = format_ident!("{kind}_{}", fields.len());
+        let fields = fields.iter().map(Printed::arguments);
+        return quote!(#er_path::er_internal::#print(#formatter, #label, #(#fields),*));
+    }
 
-        quote!(#er_path::er_internal::impls::format::debug_struct(#formatter, #label, &[#(#fields),*]))
+    let fields = fields.iter().map(Printed::entry);
+    if named {
+        quote!(#er_path::er_internal::debug_struct(#formatter, #label, &[#(#fields),*]))
     } else {
-        if let [field] = fields.as_slice() {
-            return quote!(#er_path::er_internal::impls::format::debug_tuple_field(#formatter, (#label, #field)));
-        }
-
-        quote!(#er_path::er_internal::impls::format::debug_tuple(#formatter, #label, &[#(#fields),*]))
+        quote!(#er_path::er_internal::debug_tuple(#formatter, #label, &[#(#fields),*]))
     }
 }
 
@@ -414,7 +438,7 @@ pub fn field_value(
         // Looks useless, but it stops the never read warning.
         quote!({
             let _ = &raw const #value;
-            #er_path::er_internal::impls::format::Censored
+            #er_path::er_internal::Censored
         })
     } else {
         value

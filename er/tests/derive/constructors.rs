@@ -276,16 +276,7 @@ pub mod constants {
     #[expect(non_upper_case_globals, reason = "derive binding collisions")]
     pub mod names {
         pub const value: u8 = 85;
-        pub const __er_f: u8 = 86;
-        pub const __er_d: u8 = 87;
-        pub const __er_0: u8 = 88;
-        pub const __er_source: u8 = 89;
-        pub const __er_value_0: u8 = 90;
-        pub const __er_tree: u8 = 91;
-        pub const __er_report: u8 = 92;
-        pub const __er_extra: u8 = 93;
-        pub const __er_saved_report: u8 = 94;
-        pub const __er_emit: u8 = 95;
+        pub const f: u8 = 86;
         pub const tree: u8 = 96;
         pub const error: u8 = 97;
         pub const report: u8 = 98;
@@ -312,7 +303,9 @@ pub mod constants {
         let wrapped_error = RootWrap::from(result.unwrap_err());
 
         let mut lines = Vec::new();
-        wrapped_error.for_each_line(|l| lines.push(l.to_owned()))?;
+        wrapped_error
+            .tree
+            .for_each_line(|l| lines.push(l.to_owned()));
         assert!(lines.iter().any(|line| line.contains("stopped")));
 
         let source = Boundary::source(io::Error::other("source"));

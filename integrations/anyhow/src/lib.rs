@@ -21,7 +21,7 @@ er_lib_callback! { pub trait JobError; }
 pub fn run_job<T, E: JobError<Kind>, Kind>(
     job: impl FnOnce() -> Result<T, E>,
 ) -> ErResult<T, BackendErr> {
-    JobError::er_report(job()).er(())
+    JobError::user_report(job()).er(())
 }
 
 #[cfg(test)]

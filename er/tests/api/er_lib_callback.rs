@@ -9,7 +9,7 @@ pub struct RunErr;
 pub fn run_job<T, E: JobError<Kind>, Kind>(
     job: impl FnOnce() -> Result<T, E>,
 ) -> ErResult<T, RunErr> {
-    JobError::er_report(job()).er(())
+    JobError::user_report(job()).er(())
 }
 
 pub fn run_typed<T, E: JobError<Kind, Err: Error + Send + Sync + 'static>, Kind>(
@@ -17,14 +17,14 @@ pub fn run_typed<T, E: JobError<Kind, Err: Error + Send + Sync + 'static>, Kind>
 ) -> ErResult<T, RunErr> {
     match job() {
         Ok(value) => Ok(value),
-        Err(error) => er_bail!((), error.into_parts()),
+        Err(error) => er_bail!((), error.into_user_parts()),
     }
 }
 
 pub fn start_job<T, E: JobError<Kind>, Kind>(
     job: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, (E::Err, String)> {
-    JobError::er_split(job())
+    JobError::user_split(job())
 }
 
 #[derive(Er)]

@@ -72,8 +72,7 @@ pub fn deep_tree() {
     let snapshot = tree.er_snapshot();
     drop(tree);
 
-    // The report is 600 MB of indentation at this depth, so count the lines as they come.
     let mut lines = 0;
-    snapshot.for_each_line(|_| lines += 1).unwrap();
+    snapshot.for_each_line(|_| lines += 1);
     assert_eq!(lines, 20_001);
 }

@@ -7,7 +7,8 @@ use core::error::Error;
 
 #[diagnostic::on_unimplemented(
     message = "use `Error + 'static` for `#[er(source)]`",
-    label = "drop `#[er(source)]` if you just want `{Self}` as a field"
+    label = "drop `#[er(source)]` if you just want `{Self}` as a field",
+    note = "if that's your own alias for an `Option`, write the `Option<T>` out"
 )]
 pub trait ErAsDynError {
     fn __er_as_dyn(&self) -> &(dyn Error + 'static);

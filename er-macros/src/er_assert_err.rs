@@ -6,7 +6,7 @@ use syn::{Path, Token, parse::ParseStream, parse::Parser};
 pub fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
     let bind = macro_bindings(tokens.clone());
     let error = bind("assert_error");
-    let shield = shield_bindings([&error]);
+    let shield = shield_bindings(&[&error]);
 
     let parse = |input: ParseStream<'_>| {
         let path: Path = input.parse()?;

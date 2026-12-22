@@ -8,7 +8,7 @@ All examples use `use er::*;` (or `use er::prelude::*;` for clippy pedantic).
 
 For an empty struct like `ReadPortErr` it's just `.er(())`. Otherwise pass the fields in order, `.er(path)` or `.er((path, msg))` for 2+ fields.
 
-`&Path`, `&str` and `(&Path, &str)` are all `Copy + Debug` so you can write them without a closure, even for `PathBuf` and `String` fields (they only get converted on fails).
+`&Path`, `&str` and `(&Path, &str)` are all `Copy + Debug` so you can write them without a closure, even for `PathBuf` and `String` fields (they only get converted on fails). Numbers have to be the exact type, so a `u32` for a `u64` field is `.er(u64::from(id))`.
 
 To pass the `PathBuf` itself use `.er(|_| path)` or `.er(|_| (path, msg))`. Even if just one value isn't `Copy` the whole tuple goes in the closure. Same for a lookup like `.er(|_| (path, user.name()))`.
 
@@ -104,21 +104,6 @@ pub fn read_mode(input: Option<&str>) -> ErResult<&str, ModeErr> {
     Ok(mode)
 }
 ```
-
-When most failures in an enum use the same variant, put `#[er(default)]` on it so you don't have to write the variant name on every `.er(..)` or `er_bail!(..)`:
-
-```rust
-#[derive(Er)]
-pub enum EncodeErr {
-    #[er(default)]
-    Failed(&'static str),
-    TooLarge { bytes: usize, limit: usize },
-}
-
-validate(msg).er("invalid message")?;
-```
-
-Rust can't always tell which enum you mean when the Result goes in a variable or a list first, but you can just write `.er::<EncodeErr>("invalid message")` (see [Context on each sub error](#context-on-each-sub-error)).
 
 If you keep writing the same `match` just to turn `PackErr::Capacity` into `SendErr::Capacity` etc, you can give both errors a `pressure: Pressure` field and just pass the little `Copy` enum along.
 
@@ -250,7 +235,7 @@ let result: Result<u16, String> = read_port("85").er_report();
 
 `read_port()` already did the `.er(())`. On a plain `Result<_, io::Error>` there's no report yet, so you need `.er(..)` before `.er_report()` or `.er_split()`, like `fs::read_to_string(path).er::<ReadFileErr>(path).er_report()`.
 
-For loggers with each line separately you can use `error.for_each_line(|line| log_line(line))?`.
+For loggers with each line separately you can use `error.for_each_line(|line| log_line(line))`.
 
 Your `main()` can return `ErMain` and use `.er(())?` even if every command in your CLI has its own error type.
 
@@ -531,9 +516,9 @@ pub fn check_config(path: &Path, port: &str, enabled: &str) -> ErResult<(u16, bo
 
 Rust knows the top err is a `ConfigErr` from your return type, but that tells us nothing about the sub errors in `er_all!`, they can all be different types.
 
-Say you do `let parsed = port.parse::<u16>().er(|_| port);` and just put `parsed` in the list. This can work just because `SubErr` is the only error in your crate you can make from a `&str`. Add another one somewhere and now you get `type annotations needed` in a file you didn't even touch.
+Say you do `let parsed = port.parse::<u16>().er(|_| port);` and just put `parsed` in the list. You get `type annotations needed`, even when `SubErr` is the only error in your crate you can make from a `&str`. Rust could pick it, but then adding another one somewhere would break a file you didn't even touch.
 
-This is where you'd use `.er::<SubErr>(port)` like above or `.er(|| SubErr::new(port))`. Same deal with `.er_with::<AnalyzeErr>(|err| err.code)`, `.er_with_mut()`, `.er_with_tree()` and `.er_val()`.
+This is where you'd use `.er::<SubErr>(port)` like above. Same deal with `.er_with::<AnalyzeErr>(|err| err.code)`, `.er_with_mut()`, `.er_with_tree()` and `.er_val()`.
 
 When it's the macro itself that needs a type you can't turbofish it, so `er_new!(SubErr::new(port))` or `let error: ErTree<SubErr> = er_new!(port);`.
 
@@ -791,11 +776,11 @@ pub fn run_job<T, E: JobError<Kind>, Kind>(
     name: &str,
     job: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, (RunError, String)> {
-    JobError::er_report(job()).er(name).er_split()
+    JobError::user_report(job()).er(name).er_split()
 }
 ```
 
-`JobError::er_report(..)` is the normal `.er_report()`, but for an error you don't know yet. Just copy `Kind`, you never use it. Rust needs it to tell a normal error from a pair.
+`JobError::user_report(..)` is the normal `.er_report()`, but for an error you don't know yet. Just copy `Kind`, you never use it. Rust needs it to tell a normal error from a pair.
 
 Your users can then write normal stuff:
 
@@ -849,7 +834,7 @@ pub fn run_async<T, E: JobError<Kind>, Kind>(
     let caller = Location::caller();
 
     async move {
-        JobError::er_report(job.await).er(name).er_at(caller).er_split()
+        JobError::user_report(job.await).er(name).er_at(caller).er_split()
     }
 }
 ```
@@ -860,7 +845,7 @@ If they need to match on their own error you can just give it back:
 pub fn start_job<T, E: JobError<Kind>, Kind>(
     job: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, (E::Err, String)> {
-    JobError::er_split(job())
+    JobError::user_split(job())
 }
 
 if let Err((SaveErr { path }, report)) = start_job(save) {
@@ -912,6 +897,12 @@ pub struct DeviceErr {
 pub fn check_device(result: Result<(), u8>) -> ErResult<(), DeviceErr> {
     result.er_val(|v| v)
 }
+```
+
+Same when the error comes with something you don't need, like `rusqlite` giving you the connection back:
+
+```rust
+db.close().er_val::<rusqlite::Error>(|(_, error)| error).er(())?;
 ```
 
 If a value needs conversion logic, give the field its own type with a `From` impl and let `.er_val()` convert it for you instead of wrapping it in a fake error.
@@ -1154,7 +1145,17 @@ Error: TestError @ tests/the_best_test.rs:12:5
 test the_best_test ... FAILED
 ```
 
-Test helper functions should return normal error types (not `ErTest`), since `?` passes an `ErTest` error through without adding context. For Options, `Result<T, ()>`, `Box<dyn Error>` and `(Error, String)` pairs you can use `.er_test()?`. Only a helper with `er_assert_err!` in it has to return `ErTest`.
+`(Error, String)` pairs, Options, `Result<T, ()>` and `Box<dyn Error>` aren't errors to `?` etc so you gotta do `.er_test()?`:
+
+```rust,ignore
+// Returns (SettingsError, String)
+let config = settings::load(path).er_test()?;
+
+// Returns io::Error
+let key = fs::read_to_string(&config.key_path)?;
+```
+
+Test helper functions should return normal error types (not `ErTest`), since `?` passes an `ErTest` error through without adding context (only a helper with `er_assert_err!` in it has to return `ErTest`).
 
 When a test expects a failure you can use `er_assert_err!`. It fails on Ok or the wrong error and prints the whole report so you see what you got instead:
 
@@ -1271,7 +1272,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0130-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0140-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

@@ -50,45 +50,46 @@ pub fn expand(
     let name = bind("root");
     let rest = bind("rest");
     let pair = split.len() == 2 && split.iter().all(|(attr, _)| attr.is_empty());
-    let shield = shield_bindings([&name].into_iter().chain(pair.then_some(&rest)));
+    let shield = if pair {
+        shield_bindings(&[&name, &rest])
+    } else {
+        shield_bindings(&[&name])
+    };
     let add = match split.as_slice() {
         [(attributes, only)] if attributes.is_empty() => {
             quote_spanned! {expression_span(only)=>
-                (#er_path::er_internal::ErAggregateAdd::add)(
-                    0, &mut #name.sub, ::core::iter::once(#only)
-                )
+                (#er_path::er_internal::aggregate::add_item)(&mut #name.sub, #only)
             }
         }
         _ if short_list(split.len()) && split.iter().all(|(attr, _)| attr.is_empty()) => {
             let source = bind("input");
-            let tag = bind("tag");
 
             // Moving the list out and back seems stupid but it's faster with two items.
             let sub = pair.then(|| bind("sub"));
-            let protect = shield_bindings([&source, &tag].into_iter().chain(&sub));
+            let protect = match &sub {
+                Some(sub) => shield_bindings(&[&source, sub]),
+                None => shield_bindings(&[&source]),
+            };
 
             let items = split.iter().enumerate().map(|(index, (_, result))| {
                 let remaining = split.len() - index;
                 let span = expression_span(result);
-                let tags = quote_spanned!(span=> 0, 0);
-                let add = quote_spanned! {span=>
-                    #er_path::er_internal::aggregate::add_list_item
-                };
+                let add = quote_spanned!(span=> #er_path::er_internal::aggregate::add_error);
                 let push = if let Some(sub) = &sub {
                     quote_spanned! {span=>
                         let mut #sub = #name;
-                        (#add)(#tag, &mut #sub, #source, #remaining);
+                        (#add)(&mut #sub, #source, #remaining);
                         #name = #sub;
                     }
                 } else {
-                    quote_spanned!(span=> (#add)(#tag, &mut #name.sub, #source, #remaining);)
+                    quote_spanned!(span=> (#add)(&mut #name.sub, #source, #remaining);)
                 };
 
                 quote_spanned! {span=>
                     match () {
                         () => {
-                            if let ::core::option::Option::Some((#tag, #source)) =
-                                (#er_path::er_internal::aggregate::ErListItem::pending)(#tags, #result)
+                            if let ::core::result::Result::Err(#source) =
+                                (#er_path::er_internal::ErAllItem::er_all_item)(#result)
                             {
                                 #push
                             }
@@ -186,8 +187,7 @@ pub fn split_attributes(result: &TokenTree) -> (TokenStream, TokenTree) {
 fn item(er_path: &Path, result: &TokenTree) -> TokenStream {
     quote_spanned!(expression_span(result)=>
         match () {
-            () => <_ as #er_path::er_internal::ErAggregateItem<_, _>>::item(0, #result)
-                .map(::core::mem::drop),
+            () => (#er_path::er_internal::aggregate::branch_item)(#result).map(::core::mem::drop),
         }
     )
 }
@@ -202,7 +202,7 @@ pub fn short_item(
     quote_spanned! {span=>
         match () {
             () => (#er_path::er_internal::aggregate::push_result)(
-                #er_path::er_internal::ErMacroItem(#result, ::core::marker::PhantomData).__er_split(0, 0),
+                #result,
                 &mut #list,
                 #remaining,
             ),

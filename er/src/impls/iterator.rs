@@ -23,7 +23,7 @@ where
     ErTree {
         top: error.er_make(),
         src_location: caller_location(),
-        sub,
+        sub: sub.into(),
     }
 }
 
@@ -65,15 +65,17 @@ fn collect_until_error<T, E: ErInput<Input>, Input, C: FromIterator<T>>(
 impl<I, T, E, Mode, Input> ErIteratorExt<Mode, Input> for I
 where
     I: Iterator<Item = Result<T, E>>,
-    E: ErInput<Input>,
 {
     type Ok = T;
+    // The `ErInput` bound is on the methods, on the impl rustc only says that `&I` isn't an iterator.
+    type Err = E;
 
     #[track_caller]
     fn er_collect_until_err<C, A>(self, error: impl ErMake<A, Mode>) -> ErResult<C, A>
     where
         C: FromIterator<T>,
         A: Error + 'static,
+        E: ErInput<Input>,
     {
         let mut remaining = self.fuse();
         match collect_until_error(&mut remaining) {
@@ -95,6 +97,7 @@ where
     where
         C: FromIterator<T>,
         A: Error + 'static,
+        E: ErInput<Input>,
     {
         let mut remaining = self.fuse();
         let collected = collect_until_error(&mut remaining);

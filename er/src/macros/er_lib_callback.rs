@@ -14,11 +14,9 @@
 ///     name: &str,
 ///     job: impl FnOnce() -> Result<T, E>,
 /// ) -> Result<T, (RunError, String)> {
-///     JobError::er_report(job()).er(name).er_split()
+///     JobError::user_report(job()).er(name).er_split()
 /// }
 /// ```
-///
-/// Without std you have to import `String` from `alloc` yourself.
 #[macro_export]
 macro_rules! er_lib_callback {
     ($(#[$meta:meta])* $vis:vis trait $name:ident;) => {
@@ -29,61 +27,77 @@ macro_rules! er_lib_callback {
             message = "you can't use `{Self}` as your error here",
             label = "use an `Error`, an `ErResult` or a `(YourError, String)`"
         )]
+        // `use yourlib::*` puts these on every error in their app too. With plain names like `into_parts`
+        // a `Box` of their error runs yours and not their own, and `.er_report()` says it's not a method.
         $vis trait $name<Kind>: ::core::marker::Sized {
             /// Your user's own error
             type Err;
 
             /// Their error and the whole text of what went wrong
-            fn into_report(self) -> (Self::Err, String);
+            fn into_user_report(self) -> (Self::Err, $crate::er_internal::String);
 
             /// Their error, and their report if they had one
-            fn into_parts(self) -> (Self::Err, ::core::option::Option<String>) {
-                let (error, report) = self.into_report();
-                (error, ::core::option::Option::Some(report))
+            fn into_user_parts(self) -> (Self::Err, ::core::option::Option<$crate::er_internal::String>) {
+                let (er_error, er_text) = self.into_user_report();
+                (er_error, ::core::option::Option::Some(er_text))
             }
 
             /// Like `.er_report()`, for when you put your own error on top with `.er(..)`
-            fn er_report<T>(
-                result: ::core::result::Result<T, Self>,
-            ) -> ::core::result::Result<T, String> {
-                result.map_err(|error| error.into_report().1)
+            fn user_report<T>(
+                er_result: ::core::result::Result<T, Self>,
+            ) -> ::core::result::Result<T, $crate::er_internal::String> {
+                er_result.map_err(|er_error| er_error.into_user_report().1)
             }
 
             /// Like `.er_split()`, for when you give them their own error back
-            fn er_split<T>(
-                result: ::core::result::Result<T, Self>,
-            ) -> ::core::result::Result<T, (Self::Err, String)> {
-                result.map_err(Self::into_report)
+            fn user_split<T>(
+                er_result: ::core::result::Result<T, Self>,
+            ) -> ::core::result::Result<T, (Self::Err, $crate::er_internal::String)> {
+                er_result.map_err(Self::into_user_report)
             }
         }
         // You need `Kind` to have all of these, or you get E0119. std could make the pair an `Error` one day.
-        $crate::er_lib_callback!(@plain $name<()> for E [E: ::core::error::Error + 'static] |error| {
-            $crate::ErErrorPresentationExt::er_report(error)
+        $crate::er_lib_callback!(@plain $name<()> for __ErTheir [__ErTheir: ::core::error::Error + 'static] |er_error| {
+            $crate::ErErrorPresentationExt::er_report(er_error)
         });
-        impl<E, Pair: ::core::convert::Into<(E, String)>> $name<(E,)> for Pair {
-            type Err = E;
+        impl<__ErTheir, __ErPair: ::core::convert::Into<(__ErTheir, $crate::er_internal::String)>> $name<(__ErTheir,)> for __ErPair {
+            type Err = __ErTheir;
 
-            fn into_report(self) -> (E, String) {
-                let (error, report) = ::core::convert::Into::into(self);
-                (error, $crate::er_internal::report_or_name::<E>(report))
+            fn into_user_report(self) -> (__ErTheir, $crate::er_internal::String) {
+                let (er_error, er_text) = ::core::convert::Into::into(self);
+                (er_error, $crate::er_internal::report_or_name::<__ErTheir>(er_text))
             }
         }
         // An ErResult with any error on top, the pair needs an `Error`.
         #[diagnostic::do_not_recommend]
-        impl<E: $crate::er_internal::ErReportError<$crate::er_internal::ErBoxedInput>> $name<(E, ())>
-            for $crate::ErTree<E>
+        impl<__ErTheir: $crate::er_internal::ErReportError<$crate::er_internal::ErBoxedInput>> $name<(__ErTheir, ())>
+            for $crate::ErTree<__ErTheir>
         {
-            type Err = E;
+            type Err = __ErTheir;
 
-            fn into_report(self) -> (E, String) {
+            fn into_user_report(self) -> (__ErTheir, $crate::er_internal::String) {
                 self.er_split()
             }
         }
-        $crate::er_lib_callback!(@plain $name<String> for String [] |text| {
-            ::core::clone::Clone::clone(text)
+        // Somebody else can hold the same tree, so you give them the tree back.
+        $crate::__er_if_shared! {
+            #[diagnostic::do_not_recommend]
+            impl<__ErTheir: $crate::er_internal::ErReportError<__ErInput>, __ErInput> $name<(__ErTheir, __ErInput)>
+                for $crate::ErSharedTree<__ErTheir>
+            {
+                type Err = Self;
+
+                fn into_user_report(self) -> (Self, $crate::er_internal::String) {
+                    let er_text = $crate::IntoErSnapshot::into_er_report_text(::core::clone::Clone::clone(&self));
+                    (self, er_text)
+                }
+            }
+        }
+        $crate::er_lib_callback!(@plain $name<$crate::er_internal::String> for $crate::er_internal::String [] |er_text| {
+            ::core::clone::Clone::clone(er_text)
         });
-        $crate::er_lib_callback!(@plain $name<&'a str> for &'a str ['a] |text| {
-            ::core::convert::From::from(*text)
+        $crate::er_lib_callback!(@plain $name<&'a ::core::primitive::str> for &'a ::core::primitive::str ['a] |er_text| {
+            ::core::convert::From::from(*er_text)
         });
         // `Box<dyn Error>` and `anyhow::Error` aren't an `Error`.
         // Not `Deref`, `Arc<dyn Error>` is an `Error` already and you'd get E0283.
@@ -94,24 +108,24 @@ macro_rules! er_lib_callback {
     };
     (@boxed $name:ident $($bounds:tt)*) => {
         $crate::er_lib_callback!(
-            @plain $name<$crate::er_internal::Box<dyn ::core::error::Error $($bounds)*>> for E
-            [E: ::core::ops::DerefMut<Target = dyn ::core::error::Error $($bounds)* + 'static>]
-            |error| { $crate::ErErrorPresentationExt::er_report(&**error) }
+            @plain $name<$crate::er_internal::Box<dyn ::core::error::Error $($bounds)*>> for __ErTheir
+            [__ErTheir: ::core::ops::DerefMut<Target = dyn ::core::error::Error $($bounds)* + 'static>]
+            |er_error| { $crate::ErErrorPresentationExt::er_report(&**er_error) }
         );
     };
-    // Nobody made a report here, so `into_parts` has none. If you make one you get the same text twice after `.er()`.
+    // Nobody made a report here, so `into_user_parts` has none. If you make one you get the same text twice after `.er()`.
     (@plain $name:ident<$kind:ty> for $error:ty [$($generics:tt)*] |$value:ident| $text:block) => {
         #[diagnostic::do_not_recommend]
         impl<$($generics)*> $name<$kind> for $error {
             type Err = $error;
 
-            fn into_report(self) -> ($error, String) {
+            fn into_user_report(self) -> ($error, $crate::er_internal::String) {
                 let $value = &self;
-                let report = $text;
-                (self, $crate::er_internal::report_or_name::<$error>(report))
+                let er_text = $text;
+                (self, $crate::er_internal::report_or_name::<$error>(er_text))
             }
 
-            fn into_parts(self) -> ($error, ::core::option::Option<String>) {
+            fn into_user_parts(self) -> ($error, ::core::option::Option<$crate::er_internal::String>) {
                 (self, ::core::option::Option::None)
             }
         }

@@ -6,7 +6,6 @@ use crate::input::attrs::{FormatOptions, FormatValue};
 use crate::input::{Field, attrs::FieldMode};
 use crate::names::plain;
 use proc_macro2::Span;
-use std::collections::HashMap;
 use syn::{Error, Ident, LitStr, Result};
 
 impl Formats {
@@ -98,18 +97,10 @@ impl FormatTrait {
 
 impl Format {
     pub fn parse(literal: &LitStr, fields: &[Field<'_>], variant: Option<&Ident>) -> Result<Self> {
-        let mut named_fields = HashMap::new();
-        for (index, field) in fields.iter().enumerate() {
-            if let Some(name) = &field.item.ident {
-                named_fields.insert(plain(name), index);
-            }
-        }
-
         let mut parser = FormatParser {
             span: literal.span(),
             variant,
             fields,
-            named_fields,
             next_implicit: 0,
             arguments: Vec::new(),
             requirements: Vec::new(),
@@ -165,7 +156,15 @@ impl FormatParser<'_, '_> {
             // `{r#type}` names the same field as `type`, the way `format!` takes it.
             let field = name.strip_prefix("r#").unwrap_or(name);
 
-            return self.named_fields.get(field).copied().ok_or_else(|| {
+            let named = |other: &Field<'_>| {
+                other
+                    .item
+                    .ident
+                    .as_ref()
+                    .is_some_and(|it| plain(it) == field)
+            };
+
+            return self.fields.iter().position(named).ok_or_else(|| {
                 if let Some(variant) = self.variant {
                     return Error::new(
                         self.span,

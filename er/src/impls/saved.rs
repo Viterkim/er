@@ -1,4 +1,5 @@
 use crate::impls::error::report_string;
+use crate::impls::presentation::report::ReportBuffer;
 use crate::render::LineWriter;
 #[cfg(feature = "stack_traces")]
 use crate::render::not_yours;
@@ -52,8 +53,14 @@ pub fn append_saves(sub: &mut Vec<ErSub>, saves: Vec<ErSaved>) {
 impl fmt::Display for ErSaved {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(formatter, "---- Saved: {} ----", self.title)?;
-        let mut body = LineWriter::indent(formatter as &mut dyn fmt::Write, "");
-        write!(body, "{}", self.kind)
+
+        let mut text = String::new();
+        let mut buffer = ReportBuffer {
+            text: &mut text,
+            location_bytes: 0,
+        };
+        write!(LineWriter::indent(&mut buffer, ""), "{}", self.kind)?;
+        formatter.write_str(&text)
     }
 }
 impl fmt::Display for ErSavedKind {
@@ -856,13 +863,38 @@ pub fn append_saved_slices(mut report: String, saved: &[&[ErSaved]]) -> String {
 }
 
 fn saved_report(type_name: &'static str, report: String) -> ErSaved {
-    // You don't learn anything new from audio::StartError<audio::Branch<my_app::OpenErr, ..>>.
-    let title = type_name.split('<').next().unwrap_or(type_name);
-
     ErSaved {
-        title: title.into(),
+        title: without_generics(type_name).into(),
         kind: ErSavedKind::Text(report),
     }
+}
+
+/// You don't learn anything new from audio::StartError<audio::Branch<my_app::OpenErr, ..>>.
+fn without_generics(name: &str) -> &str {
+    // An error inside a method is `audio::Player<_>::start::StartErr` or `<audio::Player as Play>::start::StartErr`.
+    if !name.ends_with('>') {
+        return name;
+    }
+
+    let mut depth = 0;
+    for (at, bracket) in name.rmatch_indices(['<', '>']) {
+        // `Failure<'<'>`
+        if name[..at].ends_with('\'') && name[at + 1..].starts_with('\'') {
+            continue;
+        }
+
+        match bracket {
+            "<" => depth -= 1,
+            _ if name[..at].ends_with('-') => {}
+            _ => depth += 1,
+        }
+
+        if depth == 0 {
+            return &name[..at];
+        }
+    }
+
+    name
 }
 
 fn pair_snapshot(
@@ -870,13 +902,10 @@ fn pair_snapshot(
     title: &'static str,
     report: Option<String>,
 ) -> ErSnapshot {
-    let mut snapshot = ErSnapshot::capture(error, &[], None);
+    let mut sub = Vec::new();
+    push_save(&mut sub, report.map(|text| saved_report(title, text)));
 
-    if let Some(report) = report {
-        snapshot.push_save(saved_report(title, report));
-    }
-
-    snapshot
+    ErSnapshot::capture(error, &sub, None)
 }
 
 #[track_caller]

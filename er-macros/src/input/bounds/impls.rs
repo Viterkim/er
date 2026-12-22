@@ -1,11 +1,9 @@
-use super::{BoundSyntax, FormatBounds};
+use super::{BoundSyntax, FormatBounds, lifetime_name};
 use crate::names::plain;
+use crate::walk::{Node, Walk, walk_inside};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::HashSet;
-use syn::{
-    Ident, Type,
-    visit::{self, Visit},
-};
+use syn::Type;
 
 impl<'a, 'out> FormatBounds<'a, 'out> {
     pub fn new(
@@ -23,9 +21,8 @@ impl<'a, 'out> FormatBounds<'a, 'out> {
             keep_type_bound,
         }
     }
-}
-impl<'a> Visit<'a> for FormatBounds<'a, '_> {
-    fn visit_type(&mut self, ty: &'a Type) {
+
+    fn enter_type(&mut self, ty: &'a Type) {
         if !self.keep_type_bound
             && let Type::Path(path) = ty
             && path.qself.is_none()
@@ -38,7 +35,7 @@ impl<'a> Visit<'a> for FormatBounds<'a, '_> {
             // Bound what's inside the type like std's derives do, bounding the whole type loops when it's this type.
             if is_qualified_self(&path.path, self.name) {
                 self.recursive = true;
-                visit::visit_type(self, ty);
+                walk_inside(self, ty);
                 return;
             }
         }
@@ -58,7 +55,7 @@ impl<'a> Visit<'a> for FormatBounds<'a, '_> {
         );
         match ty {
             Type::Verbatim(tokens) => nested.uses_parameters = mentions(tokens, self.parameters),
-            _ => visit::visit_type(&mut nested, ty),
+            _ => walk_inside(&mut nested, ty),
         }
 
         if !nested.recursive {
@@ -72,53 +69,50 @@ impl<'a> Visit<'a> for FormatBounds<'a, '_> {
         self.uses_parameters |= nested.uses_parameters;
         self.recursive |= nested.recursive;
     }
-
-    fn visit_ident(&mut self, ident: &'a Ident) {
-        self.uses_parameters |= ident == "Self" || self.parameters.contains(&plain(ident));
-    }
-
-    fn visit_lifetime(&mut self, lifetime: &'a syn::Lifetime) {
-        self.uses_parameters |= self.parameters.contains(&super::lifetime_name(lifetime));
-    }
-
-    fn visit_macro(&mut self, mac: &'a syn::Macro) {
-        visit::visit_path(self, &mac.path);
-        self.uses_parameters |= mentions(&mac.tokens, self.parameters);
-    }
-
-    fn visit_expr(&mut self, expr: &'a syn::Expr) {
-        match expr {
-            syn::Expr::Verbatim(tokens) => {
-                self.uses_parameters |= mentions(tokens, self.parameters)
+}
+impl<'a> Walk<'a> for FormatBounds<'a, '_> {
+    fn enter(&mut self, node: Node<'a>) -> bool {
+        match node {
+            Node::Type(ty) => {
+                self.enter_type(ty);
+                false
             }
-            _ => visit::visit_expr(self, expr),
+            Node::Ident(ident) => {
+                self.uses_parameters |= ident == "Self" || self.parameters.contains(&plain(ident));
+                true
+            }
+            Node::Lifetime(lifetime) => {
+                self.uses_parameters |= self.parameters.contains(&lifetime_name(lifetime));
+                false
+            }
+            Node::Macro(mac) => {
+                self.uses_parameters |= mentions(&mac.tokens, self.parameters);
+                true
+            }
+            Node::Expr(syn::Expr::Verbatim(tokens)) => {
+                self.uses_parameters |= mentions(tokens, self.parameters);
+                false
+            }
+            Node::Expr(_) | Node::TraitBound(_) | Node::ConstParam(_) | Node::Tokens(_) => true,
         }
     }
 }
 
-impl<'a> Visit<'a> for BoundSyntax {
-    fn visit_ident(&mut self, ident: &'a Ident) {
-        if ident == "$crate" {
-            self.opaque = true;
-        }
-    }
-
-    fn visit_macro(&mut self, _: &'a syn::Macro) {
-        self.opaque = true;
-    }
-
-    fn visit_type(&mut self, ty: &'a Type) {
-        match ty {
-            Type::Verbatim(_) => self.opaque = true,
-            _ => visit::visit_type(self, ty),
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &'a syn::Expr) {
-        match expr {
-            syn::Expr::Verbatim(_) => self.opaque = true,
-            _ => visit::visit_expr(self, expr),
-        }
+impl<'a> Walk<'a> for BoundSyntax {
+    fn enter(&mut self, node: Node<'a>) -> bool {
+        self.opaque |= match node {
+            Node::Ident(ident) => ident == "$crate",
+            Node::Macro(_) | Node::Type(Type::Verbatim(_)) | Node::Expr(syn::Expr::Verbatim(_)) => {
+                true
+            }
+            Node::Type(_)
+            | Node::Expr(_)
+            | Node::TraitBound(_)
+            | Node::ConstParam(_)
+            | Node::Lifetime(_)
+            | Node::Tokens(_) => false,
+        };
+        !self.opaque
     }
 }
 

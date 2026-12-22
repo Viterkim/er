@@ -55,7 +55,26 @@ pub type ErSrcLocation = &'static Location<'static>;
 pub struct ErTree<E> {
     pub top: E,
     pub src_location: Option<ErSrcLocation>,
-    pub sub: Vec<ErSub>,
+    pub sub: ErSubs,
+}
+
+/// Everything below an error, in the order it was added. Use it like the `Vec` it holds.
+// Not an `Error`, or `.er_add(other.sub)` would box the whole list as one error and `.er_find()` can't see into that.
+#[derive(Default)]
+pub struct ErSubs {
+    pub source: ErSubsSource,
+}
+
+/// The `source()` of a Wrap with `std_error`, that's how its errors get to whoever asks.
+#[derive(Default)]
+pub struct ErSubsSource {
+    pub list: ErPrintedSubs,
+}
+
+/// The `source()` of a Wrap that already printed all of it.
+#[derive(Default)]
+pub struct ErPrintedSubs {
+    pub items: Vec<ErSub>,
 }
 
 /// A boxed error that can go in the tree.

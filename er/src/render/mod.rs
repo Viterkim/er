@@ -19,6 +19,9 @@ struct Gutter {
 /// Starting size for report strings, most reports fit without growing it.
 pub const REPORT_CAPACITY: usize = 256;
 
+/// Every level puts 3 more characters in front of every row below it, 10 000 retries in one tree would be 150 MB.
+pub const MAX_GUTTER_DEPTH: usize = 128;
+
 /// Format with room for a report and replace failed output with ER_FMT_FAILED.
 #[inline(never)]
 pub fn format_report_string(value: &(impl fmt::Display + ?Sized)) -> String {
