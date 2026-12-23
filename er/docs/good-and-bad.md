@@ -88,11 +88,6 @@ if let Err(failure) = run(op) {
 if let Err(failure) = run(op) {
     er_bail!(ServeErr::failed(op), [failure, post(Reply::Failed(op))]);
 }
-
-// Good, keep the tree you already have and add cleanup below it
-if let Err(failure) = load(op) {
-    er_bail!(failure, [cleanup(op)]);
-}
 ```
 
 ```text
@@ -148,6 +143,22 @@ Mapping another error into yours is fine one layer up, but if the same case has 
 
 If it's only text for the person reading the error (like "unmount it first"), you don't have to pass it at all. Make it its own error at the bottom, then everybody above just writes `.er(..)` and it's still in the report.
 
+## Name it after your function
+
+```text
+// Bad
+ConfigErr @ src/config.rs:12:20
+`- ReadErr @ src/port.rs:31:9
+   `- ReadErr { path: "port.txt" } @ src/files.rs:8:27
+      `- No such file or directory (os error 2)
+
+// Good
+LoadConfigErr @ src/config.rs:12:20
+`- ReadPortErr @ src/port.rs:31:9
+   `- ReadFileErr { path: "port.txt" } @ src/files.rs:8:27
+      `- No such file or directory (os error 2)
+```
+
 ## Stop fighting inference (and don't wrap Err again)
 
 ```rust
@@ -190,6 +201,36 @@ self.opened.as_ref().er(|| PlayErr::closed(id))?;
 
 Errors go in the tree. A tree hiding in a field won't show up in reports and `er_find` can't see it, so you end up writing your own report function just to print it. When a bunch of places need the same failure, `.er_share()` it and put it below your error like anything else.
 
+## .er_with(), .er_with_tree(), .er_add() or .er_save()
+
+```rust
+// Keep the status from the upload error
+upload(path).er_with(|err| err.status)?;
+
+// Count all the failed uploads under the batch error
+upload_all(files).er_with_tree(|tree| tree.er_find_all::<UploadErr>().count())?;
+
+// The upload failed and now deleting the temp file might fail too
+er_bail!(error.er_add(fs::remove_file(temp)));
+
+// The server sent us its own report as text
+er_bail!(error.er_save("server", report));
+```
+
+```rust
+// Bad
+read(path).er(()).er_save("path", path.display().to_string())?;
+
+if let Err(error) = read(path) {
+    er_bail!(error.er_add(PathErr::new(path)));
+}
+
+// Good
+read(path).er(path)?;
+```
+
+Put data about this failure in fields on your error (paths, IDs, `JsData`, or a one-line string error). Sub errors are for other failures, and `.er_save()` is for full reports from outside your tree or stack traces.
+
 ## Save reports at arrival
 
 ```rust
@@ -207,28 +248,6 @@ client.send(request).er_save_with("server", |err| &err.body).er(id)?;
 ```
 
 If a library hands you a report string on its error, `.er_save_with()` it right where it comes in instead of writing some custom `render()` helper nobody remembers. (If the library returns `(error, report)`, the good old `.er()` already does this for you.)
-
-## Don't use .er_save() or .er_add() as fields
-
-```rust
-// Bad, local values and a single-line library error stuffed into .er_save()
-read(path).er(()).er_save("path", path.display().to_string())?;
-if let Err(msg) = image.validate() {
-    er_bail!(PaintErr::Validate.er_save("iced", msg));
-}
-
-// Bad, turning non-error data into a fake sub error
-if let Err(js) = js_call() {
-    er_bail!(CacheErr::Browser.er_add(JsErr::new(js)));
-}
-
-// Good, data about this failure goes in fields on the error
-read(path).er(path)?;
-image.validate().er_val(|iced| PaintErr::validate(iced))?;
-js_call().er_val(|js| CacheErr::browser(js))?;
-```
-
-Put data about this failure in fields on your error (paths, IDs, `JsData`, or a one-line string error). Sub errors are for other failures, and `.er_save()` is for full reports from outside your tree or stack traces.
 
 ## Don't throw away your error type for a String
 

@@ -21,11 +21,11 @@ use std::{fs::read_to_string, path::{Path, PathBuf}};
 
 // 'Er' implements `Error`, `Display`, `Debug` and creates helpers.
 #[derive(Er)]
-pub struct FileErr {
+pub struct ReadFileErr {
     pub path: PathBuf,
 }
 
-pub fn read_file(path: &Path) -> ErResult<String, FileErr> {
+pub fn read_file(path: &Path) -> ErResult<String, ReadFileErr> {
     // Extra context with 'path' + automatic source location
     read_to_string(path).er(path)
 }
@@ -34,7 +34,7 @@ pub fn read_file(path: &Path) -> ErResult<String, FileErr> {
 Printed with `.er_report()`
 
 ```text
-FileErr { path: "/file/path/missing.txt" } @ src/main.rs:12:26
+ReadFileErr { path: "/file/path/missing.txt" } @ src/main.rs:12:26
 `- No such file or directory (os error 2)
 ```
 
@@ -203,7 +203,7 @@ pub fn check_config_collect(path: &Path, port: &str, enabled: &str) -> ErResult<
 ```text
 ConfigErr { port: "nope", enabled: "nah" } @ src/main.rs:44:5
 |- ReadConfigFileErr @ src/main.rs:19:21
-|  `- FileErr { path: "/file/path/missing.txt" } @ src/main.rs:12:26
+|  `- ReadFileErr { path: "/file/path/missing.txt" } @ src/main.rs:12:26
 |     `- No such file or directory (os error 2)
 |- invalid digit found in string @ src/main.rs:46:9
 `- provided string was not `true` or `false` @ src/main.rs:47:9
@@ -219,7 +219,7 @@ Structs: `.er(())`, `.er(path)` and `.er((port, enabled))` for 2+ fields.
 
 Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
-Copy values/references (like `&Path`) you can write without a closure (they only get converted on fails).
+Copy values/references (like `&Path`, or `&path` if you own it) you can write without a closure (they only get converted on fails).
 
 For owned values or a lookup like `user.name()` you should use a closure: `.er(|_| (path, user.name()))`.
 
@@ -376,7 +376,7 @@ er = { package = "er-unsync", version = "0.14" }
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.14.0/er/)
+[Docs.rs](https://docs.rs/er/0.14.1/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 
