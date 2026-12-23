@@ -29,7 +29,9 @@ The arguments follow field order. Here `"settings"` becomes a `String`, and `85`
 
 You can change `query` to an `Option<String>` and `FindErr::new("settings", 85)` still works. You can pass what you'd pass for a `String`, or the whole Option.
 
-With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, `new` still needs all of them. Putting `#[er(default)]` on an enum variant lets `.er(..)` and `er_bail!(..)` build that variant the same way, but then you can't see which variant it is when you read it.
+With `Er`, you can use those same fields in `.er(("settings", 85))` and let the return type pick `FindErr`. If you add `#[er(default)]` (or `#[er(default = make_data())]`) on fields at the end, you can leave them out in `.er(..)`, `new` still needs all of them.
+
+Normally just name the variant like `.er(|| ModeErr::unknown(input))` so you can see which one you get. In a big function where 8 out of 9 calls give you the same variant, you can put `#[er(default)]` on that one and just pass its fields to `.er(..)` and `er_bail!(..)`.
 
 `#[er(src_location)]` fills a `Location` for you, even with the `src_locations` feature off. `.er(..)`, `new` and `er_bail!` all fill it with the line you called them from. (`.er(MyErr::new)` gives you a line from inside of Rust itself though, so you want to pass the fields there.)
 

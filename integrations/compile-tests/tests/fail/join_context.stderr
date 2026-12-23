@@ -8,7 +8,7 @@ error[E0277]: er can't add context to `Box<dyn Any + Send>`
   = note: if it's an `ErTree`, its top isn't `Send + Sync`, or it comes from another version of er (`cargo tree -d` shows you). Don't `.er_val()` it, you'd lose what's below
   = note: for `.join()` or `catch_unwind` use `.er_panic(name)`
   = note: in a function that takes any error, use `error: impl IntoErBranch`, or `E: Error + Send + Sync + 'static` for a generic `E`. For your user's `E`, see `er_lib_callback!`
-  = note: an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync)
+  = note: an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync). If the type isn't yours, write `.er_fix(Box::<dyn Error>::from).er(..)`
 note: required by a bound in `er::ErContextExt::er`
  --> $ER/src/traits.rs
   |

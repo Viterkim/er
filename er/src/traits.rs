@@ -81,7 +81,9 @@ pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
 
 /// Print, save or share a plain error and its native sources.
 pub trait ErErrorPresentationExt<Input = ()> {
-    /// Make a tree at this call and add the failures below it.
+    /// You can pass the whole Result to add another failure below this error. An Ok is skipped.
+    ///
+    /// `er_bail!(ImportErr::rejected(path).er_add(fs::remove_file(temp)));`
     #[track_caller]
     fn er_add<Mode, Kind>(
         self,
@@ -413,7 +415,9 @@ pub trait ErPresentationExt<Kind = ()> {
         }
     }
 
-    /// The whole report as text, leaves Ok alone.
+    /// The whole report as text, leaves Ok alone. Use `.er_split()` if your caller still needs to match on the error.
+    ///
+    /// `let report: Option<String> = save(path).er_report().err();`
     #[track_caller]
     fn er_report<Input>(self) -> Result<Self::Ok, String>
     where
@@ -440,6 +444,9 @@ pub trait ErPresentationExt<Kind = ()> {
     }
 
     /// Return the top error with its whole report. Leaves Ok alone.
+    ///
+    /// In a function returning `Result<T, (MyErr, String)>` you can just do `fs::read(path).er(path)?`.
+    /// The `?` already splits the tree for you.
     #[track_caller]
     fn er_split<Input>(self) -> Result<Self::Ok, (Self::Err, String)>
     where
@@ -810,8 +817,8 @@ pub trait ErResultSaveExt<Mode = ()>: Sized {
     type Output;
     type Ok;
 
-    /// Save text, a snapshot or a stack trace on the error. A closure, or a function like `Backtrace::force_capture`,
-    /// only runs when it failed.
+    /// Save a report from somewhere else, a snapshot or a stack trace. A closure, or a function like
+    /// `Backtrace::force_capture`, only runs on failure. Put your own data like a path or status in fields on your error.
     ///
     /// `load(id).er(id).er_save("server", &response_report)?;`
     #[track_caller]

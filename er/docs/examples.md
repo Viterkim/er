@@ -10,7 +10,7 @@ For an empty struct like `ReadPortErr` it's just `.er(())`. Otherwise pass the f
 
 `&Path`, `&str` and `(&Path, &str)` are all `Copy + Debug` so you can write them without a closure, even for `PathBuf` and `String` fields (they only get converted on fails). Numbers have to be the exact type, so a `u32` for a `u64` field is `.er(u64::from(id))`.
 
-To pass the `PathBuf` itself use `.er(|_| path)` or `.er(|_| (path, msg))`. Even if just one value isn't `Copy` the whole tuple goes in the closure. Same for a lookup like `.er(|_| (path, user.name()))`.
+To pass the `PathBuf` itself (and not just `.er(&path)`) use `.er(|_| path)` or `.er(|_| (path, msg))`. Even if just one value isn't `Copy` the whole tuple goes in the closure. Same for a lookup like `.er(|_| (path, user.name()))`.
 
 Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
@@ -20,7 +20,7 @@ Give each fallible function its own error type so `?` can't silently pass the sa
 
 Keep the cases your caller cares about! (the tree keeps the original errors underneath).
 
-Don't specify the type everywhere, inference works.
+Don't specify the type everywhere, inference works. In a list or a chain you sometimes have to (see [Context on each sub error](#context-on-each-sub-error)).
 
 ```rust
 // Put your error type directly above your function.
@@ -123,20 +123,20 @@ If you need something from the old error, `.er_with()` lets you look at it and s
 
 ```rust
 #[derive(Er)]
-pub struct DeviceErr {
-    pub code: u8,
+pub struct SendErr {
+    pub status: u16,
 }
 
 // Our new one, very realistic example
 #[derive(Er)]
-pub struct AnalyzeErr {
-    pub code: u8,
+pub struct UploadErr {
+    pub path: PathBuf,
+    pub status: u16,
 }
 
-pub fn analyze() -> ErResult<(), AnalyzeErr> {
-    // We assume read_device() returns ErResult<_, DeviceErr>
-    read_device().er_with(|err| err.code)?;
-    Ok(())
+pub fn upload(path: &Path) -> ErResult<(), UploadErr> {
+    // We assume send() returns ErResult<_, SendErr>
+    send(path).er_with(|err| (path, err.status))
 }
 ```
 
@@ -146,14 +146,15 @@ There's also `.er_with_tree()` if you need something from the tree:
 
 ```rust
 #[derive(Er)]
-pub struct AnalyzeBatchErr {
-    pub device_codes: Vec<u8>,
+pub struct BackupErr {
+    pub failed: Vec<PathBuf>,
 }
 
-pub fn analyze_batch(result: ErResult<(), ChecksErr>) -> ErResult<(), AnalyzeBatchErr> {
-    result.er_with_tree(|tree| {
-        tree.er_find_all::<DeviceErr>()
-            .map(|err| err.code)
+pub fn backup(files: &[PathBuf]) -> ErResult<(), BackupErr> {
+    // We assume upload_all() uses er_all!(), so every UploadErr is somewhere in the tree
+    upload_all(files).er_with_tree(|tree| {
+        tree.er_find_all::<UploadErr>()
+            .map(|err| err.path.clone())
             .collect::<Vec<_>>()
     })
 }
@@ -518,7 +519,13 @@ Rust knows the top err is a `ConfigErr` from your return type, but that tells us
 
 Say you do `let parsed = port.parse::<u16>().er(|_| port);` and just put `parsed` in the list. You get `type annotations needed`, even when `SubErr` is the only error in your crate you can make from a `&str`. Rust could pick it, but then adding another one somewhere would break a file you didn't even touch.
 
-This is where you'd use `.er::<SubErr>(port)` like above. Same deal with `.er_with::<AnalyzeErr>(|err| err.code)`, `.er_with_mut()`, `.er_with_tree()` and `.er_val()`.
+This is where you'd use `.er::<SubErr>(port)` like above. Same deal with `.er_with::<UploadErr>(|err| (path, err.status))`, `.er_with_mut()`, `.er_with_tree()` and `.er_val()`.
+
+In a chain it's the first one you have to name, even when rustc underlines the second:
+
+```rust
+port.parse::<u16>().er::<SubErr>(port).er(top_err)?;
+```
 
 When it's the macro itself that needs a type you can't turbofish it, so `er_new!(SubErr::new(port))` or `let error: ErTree<SubErr> = er_new!(port);`.
 
@@ -1272,7 +1279,7 @@ See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`
 
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0140-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0141-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

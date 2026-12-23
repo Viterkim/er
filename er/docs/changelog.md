@@ -1,3 +1,9 @@
+# 0.14.1
+
+Better comp errors for an owned `PathBuf` or `String` (and for other people's errors that aren't `Send + Sync`).
+
+Docs.
+
 # 0.14.0
 
 When nothing says which error you mean (in a list, a `let` or the middle of a chain) you have to name it now, like `job().er_val::<JobErr>(JobErr::new)`. Rust used to go through all your errors and take the only one that fit, so adding an error could break a file you didn't even touch.

@@ -64,8 +64,8 @@ pub struct InternalSnapshotReportRef<'a> {
 /// How `.er()` and the aggregation macros make the top error.
 #[diagnostic::on_unimplemented(
     message = "use the fields of `{A}` in order, not `{Self}`",
-    label = "fields are `.er((path, 85))`, or `.er(|_| (path, user.name()))` when one isn't `Copy`. A finished error is `.er(|| MyErr::bad_port(85))`",
-    note = "a `PathBuf` or `String` you own is `.er(&path)`, or `.er(|_| path)` if you don't need it anymore",
+    label = "if you own the `String` or `PathBuf` it's `.er(&path)` or `.er((&path, 85))`, an enum variant is `.er(|| MyErr::bad_port(85))`",
+    note = "a lookup is `.er(|_| (path, user.name()))`, and `.er(|_| path)` moves a `PathBuf` you don't need anymore",
     note = "fields at the end can be left out when they have `#[er(default)]`",
     note = "an empty struct is just `.er(())`, or `.er(|| MyErr)` if it has no `new` (`#[non_exhaustive]` or `#[er(no_new)]`), and an enum variant without fields is `.er(MyErr::not_found)`",
     note = "you can skip the closure for `Copy + Debug` values that convert to the field types, only numbers have to be the exact type, like `.er(u64::from(id))`",
@@ -332,7 +332,7 @@ pub trait ErTestInput<Input = ()>: Sized {
         note = "if it's an `ErTree`, its top isn't `Send + Sync`, or it comes from another version of er (`cargo tree -d` shows you). Don't `.er_val()` it, you'd lose what's below",
         note = "for `.join()` or `catch_unwind` use `.er_panic(name)`",
         note = "in a function that takes any error, use `error: impl IntoErBranch`, or `E: Error + Send + Sync + 'static` for a generic `E`. For your user's `E`, see `er_lib_callback!`",
-        note = "an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync)"
+        note = "an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync). If the type isn't yours, write `.er_fix(Box::<dyn Error>::from).er(..)`"
     )
 )]
 #[cfg_attr(
@@ -574,7 +574,7 @@ pub trait ErNewFields<E, Form>: Sized {
 #[cfg_attr(
     not(er_unsync),
     diagnostic::on_unimplemented(
-        note = "an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync)",
+        note = "an error should own its data and be `Send + Sync`, so use `Arc` instead of `Rc` (or er-unsync). If the type isn't yours, write `.er_fix(Box::<dyn Error>::from).er(..)`",
         note = "in a function that takes any error, use `error: impl IntoErBranch`, or `E: Error + Send + Sync + 'static` for a generic `E`"
     )
 )]

@@ -82,6 +82,8 @@ pub fn __er_refuse_format(input: TokenStream) -> TokenStream {
 /// `default`, `src_location`, `no_new`, `wrap` and `crate`. Use `source` to expose a cause.
 /// Add `show_in_parent` if the parent's own message should print it too.
 ///
+/// Don't put `#[er(default)]` on a field your caller acts on. You want a compile error if you forget to pass it along.
+///
 /// [`wrap`](https://github.com/Viterkim/er/blob/main/er/docs/macros.md#wrap) gives you a type
 /// you own to implement a foreign trait on while keeping the tree. You usually don't need it.
 pub fn derive_er(input: TokenStream) -> TokenStream {
