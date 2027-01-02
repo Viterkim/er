@@ -1,9 +1,9 @@
-/// Run everything, and get the values if all of it worked. If anything fails, every error goes under yours.
+/// Run everything and return the values if all of them succeeded. If anything fails, every error attaches under yours.
 ///
 /// `let (port, enabled) = er_all!((), [read_port(port), read_enabled(enabled)])?;`
-/// A list gives you a tuple (the error types can all be different), a Vec or an iterator gives you a Vec.
+/// A list returns a tuple (the error types can all be different); a Vec or an iterator returns a Vec.
 ///
-/// The values stay alive until everything has run. You can put `.map(drop)` on the ones you don't want to hold on to.
+/// The values stay alive until everything has run. You can add `.map(drop)` on the ones you don't want to hold on to.
 #[macro_export]
 macro_rules! er_all {
     (|_| $fields:expr, $($results:tt)+) => {
@@ -16,7 +16,7 @@ macro_rules! er_all {
         ::core::compile_error!("put at least one call in the list, like `er_all!((), [read(), parse()])`")
     };
     ($top:expr, $results:expr $(,)?) => {{
-        // The let gives back a lock from `$results` first, making your error or dropping the values might need it.
+        // End the statement here to drop the temp guards in `$results` first (`$top` and destructors may need the same lock).
         let (__er_values, __er_errors) = $crate::er_internal::aggregate::gather_values(
             $crate::er_internal::aggregate::ErAggregateItems::er_items($results),
         );

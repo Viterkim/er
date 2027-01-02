@@ -1,6 +1,8 @@
 /// Return this error now. Existing trees keep their sub errors and saved reports.
-/// Works with the same helpers as `.er()`, or an error you already made.
+/// Pass the fields directly (even owned values, no `|_|` needed), or an error you already made.
 /// Pass sub errors as a second argument. `er_bail!(tree, [cleanup])` appends to the tree before returning it.
+///
+/// This always bails. Use [`er_all!`](crate::er_all) when an empty Vec means success.
 #[macro_export]
 macro_rules! er_bail {
     () => {

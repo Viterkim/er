@@ -105,7 +105,7 @@ pub(crate) struct ErBranches<'a> {
     pub(crate) branches: ErLevel<'a>,
     pub(crate) pending: Vec<ErLevel<'a>>,
     pub(crate) seen: Seen,
-    /// How many times a shared tree can come back with everything below it.
+    /// Remaining repeats for the whole traversal. Each repeated visit to any shared tree uses one.
     pub(crate) repeats_left: usize,
 }
 

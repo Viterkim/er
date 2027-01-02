@@ -88,7 +88,7 @@ where
     }
 }
 impl<E> ErTree<E> {
-    /// Build the new top from fields taken from the old top.
+    /// Build the new top from the old top.
     ///
     /// `let error = error.er_with(|err| err.code);`
     #[track_caller]
@@ -102,7 +102,7 @@ impl<E> ErTree<E> {
         fields(&self.top).with_top(self)
     }
 
-    /// Like `.er_with()`, but borrows `&mut E` so you can `.take()` fields out of the old top.
+    /// Like `.er_with()`, borrowing `&mut E` so you can `.take()` fields from the old top.
     #[track_caller]
     pub fn er_with_mut<A>(
         mut self,
@@ -114,7 +114,7 @@ impl<E> ErTree<E> {
         fields(&mut self.top).with_top(self)
     }
 
-    /// Like `.er_with()`, but you get the whole tree in the closure.
+    /// Like `.er_with()`, passing the whole tree to the closure.
     #[track_caller]
     pub fn er_with_tree<A>(
         self,
@@ -229,7 +229,7 @@ impl<E> ErTree<E> {
     }
 
     /// Add an error, tree or Result below the current top. Successful Results are skipped.
-    /// An existing tree keeps its location. A plain error gets the line where you call `.er_add()`.
+    /// An existing tree keeps its location. A plain error records the line where you call `.er_add()`.
     /// Pass a collection or iterator to add several. Use `er_add!(tree, [first, second])` for different types.
     #[track_caller]
     #[inline]
@@ -241,7 +241,7 @@ impl<E> ErTree<E> {
         self
     }
 
-    /// Use another line than where you called `.er()`, like your caller's in async code.
+    /// Override the recorded source location (useful for passing a caller's location into async code).
     pub fn er_at(mut self, location: ErSrcLocation) -> Self {
         // A plain error below has the same line, and it only stays hidden when both are equal.
         for sub in self.sub.iter_mut() {
@@ -259,7 +259,7 @@ impl<E> ErTree<E> {
         self
     }
 
-    /// Take the top error and its whole report out of the tree.
+    /// Split the tree into the top error and its report.
     #[must_use]
     #[track_caller]
     pub fn er_split<Input>(self) -> (E, String)
@@ -269,7 +269,7 @@ impl<E> ErTree<E> {
         self.er_split_with(identity)
     }
 
-    /// Give the top error and its report to the closure.
+    /// Pass the top error and its report to the closure.
     #[track_caller]
     pub fn er_split_with<A, Input>(self, into: impl FnOnce((E, String)) -> A) -> A
     where

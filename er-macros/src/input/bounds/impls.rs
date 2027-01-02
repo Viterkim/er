@@ -32,7 +32,6 @@ impl<'a, 'out> FormatBounds<'a, 'out> {
                 return;
             }
 
-            // Bound what's inside the type like std's derives do, bounding the whole type loops when it's this type.
             if is_qualified_self(&path.path, self.name) {
                 self.recursive = true;
                 walk_inside(self, ty);

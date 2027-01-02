@@ -6,6 +6,7 @@
 [overusing-er-find]: #overusing-er_find
 [er-wrap]: #wrap
 [er-macros]: #macros
+[er-collected]: #already-collected-errors
 "
 )]
 #![cfg_attr(not(er_unsync), doc = include_str!("../docs/examples.md"))]

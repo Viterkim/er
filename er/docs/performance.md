@@ -4,7 +4,7 @@ This is BASICALLY NOT RELEVANT! This is only if you really really really care, a
 
 These comparisons are also not equal in many ways, most of the crates here don't make a tree/allow many of the functionality er/exn/rootcause/error-stack does, it's still fun to look at.
 
-You can [run them yourself](../../../extras/README.md).
+You can [run them yourself](../../extras/README.md).
 
 ## Adding context
 
@@ -85,7 +85,7 @@ rootcause       328 ns    52 allocations
 
 ## Hundred errors
 
-One error with a hundred `Port(pub u32)` underneath. We give `er_new!` an iterator of known failures, and `er_all!` gets Results to check. With thiserror and SNAFU we know they're all the same type so we can just use a `Vec<Port>`.
+One error with a hundred `Port(pub u32)` underneath. We pass `er_new!` an iterator of known failures, while `er_all!` checks Results. With thiserror and SNAFU we know they're all the same type so we can just use a `Vec<Port>`.
 
 ```text
 SNAFU Vec       7.3 ns     1 allocation
@@ -133,7 +133,7 @@ Er           3122 ms / 5169 ms
 SNAFU       11509 ms / 13601 ms
 ```
 
-Er pays once on the cold build (deps included), after that it's right next to thiserror and way faster than SNAFU. With thousands of errors in one crate it falls a bit behind thiserror (every error also gets its `new()` etc).
+Er pays once on the cold build (deps included), after that it's right next to thiserror and way faster than SNAFU. With thousands of errors in one crate it falls a bit behind thiserror (every error also generates `new()` etc).
 
 ## Unsafe
 
@@ -153,4 +153,4 @@ Error-stack only has a few small casts and pinned Future helpers.
 
 ## Versions
 
-Er 0.14.1, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.4.0, Eros 0.8.1, rootcause 0.13.0, error-stack 0.8.0.
+Er 0.14.2, thiserror 2.0.21, SNAFU 0.9.2, Anyhow 1.0.105, Exn 0.4.0, Eros 0.8.1, rootcause 0.13.0, error-stack 0.8.0.

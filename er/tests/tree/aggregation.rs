@@ -382,7 +382,7 @@ pub fn all_temporaries() {
 
     assert!(result.is_ok());
 
-    // The queue has to be free again before a ticket puts itself back in it, or the top error looks at it
+    // Drop the `queue.borrow_mut()` guard before `Ticket::drop` or `left` borrows the queue again.
     pub struct Ticket<'a>(pub &'a RefCell<Vec<u8>>);
     impl Drop for Ticket<'_> {
         fn drop(&mut self) {

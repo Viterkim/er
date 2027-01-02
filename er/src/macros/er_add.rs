@@ -1,4 +1,4 @@
-/// Add every failure below the error or tree you already have.
+/// Add failures below an existing error or tree.
 /// Returns the tree, or the branch you passed, even if nothing failed.
 ///
 /// `let error = er_add!(error, [rollback(), cleanup()]);`

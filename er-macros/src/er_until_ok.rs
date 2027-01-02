@@ -60,7 +60,7 @@ pub fn expand(
                 ::core::result::Result::Ok((#found, ::core::option::Option::None))
             }
             #found => {
-                // `failed` prints your errors right here, and that might need a lock the top still has.
+                // Drop the temp guards in the top error before `until_ok` prints your errors (Display may need the same lock).
                 let #tree = #er_path::er_internal::aggregate::tree_from_branches(
                     #errors,
                     { use #er_path::er_internal::aggregate::ErBatchTop as _; #er_path::er_internal::ErNew(#top).into_batch_top() },

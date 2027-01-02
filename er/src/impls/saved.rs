@@ -417,7 +417,7 @@ impl fmt::Debug for ReportText {
 }
 
 /// A library's error with its report next to it, like `Result<T, (StartError, String)>`.
-/// `.er()` puts the error in the tree and saves the report under the error's type, like `audio::StartError`.
+/// `.er()` adds the error to the tree and saves the report under the error's type, like `audio::StartError`.
 /// An empty report, or a `None` one, saves nothing.
 impl<E: Error + Into<ErBoxError> + 'static, R: ErReportText> IntoErBranch<ErWithReport> for (E, R) {
     type Error = E;

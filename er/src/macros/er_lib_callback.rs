@@ -20,7 +20,7 @@
 #[macro_export]
 macro_rules! er_lib_callback {
     ($(#[$meta:meta])* $vis:vis trait $name:ident;) => {
-        // You can write your own message on it, you only see the first one.
+        // rustc uses the first `on_unimplemented` message, so put the user's attributes first.
         $(#[$meta])*
         #[allow(dead_code, unknown_or_malformed_diagnostic_attributes)]
         #[diagnostic::on_unimplemented(
@@ -79,7 +79,7 @@ macro_rules! er_lib_callback {
                 self.er_split()
             }
         }
-        // Somebody else can hold the same tree, so you give them the tree back.
+        // Return the shared tree, we can't move the top error out (other clones may still use it).
         $crate::__er_if_shared! {
             #[diagnostic::do_not_recommend]
             impl<__ErTheir: $crate::er_internal::ErReportError<__ErInput>, __ErInput> $name<(__ErTheir, __ErInput)>
@@ -113,7 +113,7 @@ macro_rules! er_lib_callback {
             |er_error| { $crate::ErErrorPresentationExt::er_report(&**er_error) }
         );
     };
-    // Nobody made a report here, so `into_user_parts` has none. If you make one you get the same text twice after `.er()`.
+    // Plain errors have no saved report. Generating one in `into_user_parts` would duplicate the message after `.er()`.
     (@plain $name:ident<$kind:ty> for $error:ty [$($generics:tt)*] |$value:ident| $text:block) => {
         #[diagnostic::do_not_recommend]
         impl<$($generics)*> $name<$kind> for $error {

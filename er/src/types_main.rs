@@ -1,7 +1,7 @@
 use crate::ErTree;
 
 /// Return this from `main` to print the whole report when it fails. Use `.er(..)?` like in any other function.
-/// With `ErMain<ExitCode>` your program can pick its own exit status on success, `ErMain<T, MyErr>` puts your own error on top.
+/// With `ErMain<ExitCode>` your program can pick its own exit status on success; `ErMain<T, MyErr>` uses your own top error.
 pub type ErMain<T = (), E = ErMainError> = Result<T, ErMainFailure<E>>;
 
 /// A failed `main`. Prints the whole report on exit.

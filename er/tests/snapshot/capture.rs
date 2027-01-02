@@ -56,7 +56,7 @@ pub fn broken_formatter() {
         ]
     );
 
-    // A broken message only loses itself, everything below it still prints.
+    // A formatting failure mustn't hide the sub errors.
     let (_, report) = Err::<(), _>(tree).er_split().unwrap_err();
 
     assert!(report.contains("ER_FMT_FAILED") && report.contains("sub"));

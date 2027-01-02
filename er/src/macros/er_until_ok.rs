@@ -1,10 +1,10 @@
 /// Run this, if it fails run the next one, if that fails run the next one...
-/// You get the first Ok and what failed before it, or every error under yours if nothing works.
+/// Returns the first Ok with a snapshot of earlier failures, or every error under yours if all fail.
 ///
 /// `let (text, failed) = er_until_ok!((), [read_file(path), read_file(backup)])?;`
 /// `failed` is an `Option<ErSnapshot>` you can print with `.er_report()`, and it's `None` when the first one worked.
 ///
-/// Takes a list or an iterator, or a Vec (but then everything in it has already run).
+/// Accepts a list or an iterator, or a Vec (though everything in a Vec has already run).
 #[macro_export]
 macro_rules! er_until_ok {
     (|_| $fields:expr, $($results:tt)+) => {
@@ -17,7 +17,7 @@ macro_rules! er_until_ok {
         ::core::compile_error!("put at least one call in the list, like `er_until_ok!((), [read(path), read(backup)])`")
     };
     ($top:expr, $results:expr $(,)?) => {{
-        // The let gives back a lock from `$results` first, making your error might need it.
+        // Drop the temp guards in `$results` before making the top error (which may need the same lock).
         let __er_gathered = $crate::er_internal::aggregate::gather_until_ok(
             $crate::er_internal::aggregate::ErAggregateItems::er_items($results),
         );
@@ -28,7 +28,7 @@ macro_rules! er_until_ok {
                 ::core::result::Result::Ok((__er_value, ::core::option::Option::None))
             }
             (__er_found, __er_errors) => {
-                // `failed` prints your errors right here, and that might need a lock `$top` still has.
+                // Drop the temp guards in `$top` before `until_ok` prints your errors (Display may need the same lock).
                 let __er_tree = $crate::er_internal::aggregate::tree_from_branches(
                     __er_errors,
                     { use $crate::er_internal::aggregate::ErBatchTop as _; $crate::er_internal::ErNew($top).into_batch_top() },
