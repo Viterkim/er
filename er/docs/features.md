@@ -1,6 +1,6 @@
 # Features
 
-Works on `no_std` too (it needs `alloc`), turn off the default features and pick back what you want.
+Works on `no_std` (needs `alloc`), turn off the default features and pick back what you want.
 
 ## default features
 
@@ -14,7 +14,7 @@ Works on `no_std` too (it needs `alloc`), turn off the default features and pick
 
 Lets `.er()` handle poisoned `Mutex` and `RwLock` locks and a failed `try_lock()` like any other error (`mutex.lock().er(())`).
 
-Also lets `ErShared<PathBuf>` fields take `&Path` or `&str`, like a plain `PathBuf` does.
+Also lets `ErShared<PathBuf>` fields accept `&Path` or `&str`, like a plain `PathBuf`.
 
 ## macros
 
@@ -28,7 +28,7 @@ Captures the file, line and column automatically when you make a tree.
 
 Cargo dependency paths (crates.io registry and git checkouts) are already shortened by default (like `aktor-0.1.0/src/lib.rs`), and workspace paths usually print as `src/lib.rs` or `engine/src/lib.rs` (so you WON'T need this). On some setups if you use local path dependencies on your pc, then you'll get the full path `/the/magic/src/folder/that/was/supposed/to/be/secret/src/a.rs`.
 
-So this turns it into `secret/src/a.rs`. It just looks for the last `src` and gives you the path one step back from that.
+So this turns it into `secret/src/a.rs`. It looks for the last `src` and keeps one directory before it.
 
 If you don't want to restructure stuff you can enable it, but it only affects it when printing (it's still in your binary).
 

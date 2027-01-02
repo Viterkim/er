@@ -8,9 +8,9 @@ All examples use `use er::*;` (or `use er::prelude::*;` for clippy pedantic).
 
 For an empty struct like `ReadPortErr` it's just `.er(())`. Otherwise pass the fields in order, `.er(path)` or `.er((path, msg))` for 2+ fields.
 
-`&Path`, `&str` and `(&Path, &str)` are all `Copy + Debug` so you can write them without a closure, even for `PathBuf` and `String` fields (they only get converted on fails). Numbers have to be the exact type, so a `u32` for a `u64` field is `.er(u64::from(id))`.
+`Copy` values/references (like `&Path`, `&str`, or `&path` if you own it) you can write without a closure, even for `PathBuf` and `String` fields (they only get converted on fails). Numbers have to be the exact type, so a `u32` for a `u64` field is `.er(u64::from(id))`.
 
-To pass the `PathBuf` itself (and not just `.er(&path)`) use `.er(|_| path)` or `.er(|_| (path, msg))`. Even if just one value isn't `Copy` the whole tuple goes in the closure. Same for a lookup like `.er(|_| (path, user.name()))`.
+For owned/non-`Copy` values or a lookup like `user.name()` use a closure: `.er(|_| path)` or `.er(|_| (path, user.name()))` (only runs on fails). To read the error use `.er_with(|err| (path, err.kind()))`.
 
 Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
@@ -84,7 +84,7 @@ pub fn read_file(path: &Path) -> ErResult<String, ReadFileErr> {
 
 ## Enum
 
-Variants get their own constructors:
+Variants have their own constructors:
 
 ```rust
 #[derive(Er)]
@@ -119,7 +119,7 @@ pack(frame).er_with(|err| (peer, err.pressure))?;
 
 ## Use the previous error
 
-If you need something from the old error, `.er_with()` lets you look at it and still keep it in the tree.
+If you need something from the old error, `.er_with()` lets you look at it and still keep it in the tree. (`.er(|_| ..)` doesn't pass the error, so `.er(|err| err.status)` won't compile.)
 
 ```rust
 #[derive(Er)]
@@ -190,7 +190,7 @@ pub fn sync(path: &Path, host: &str, port: u16) -> ErResult<(), SyncErr> {
 }
 ```
 
-Since those are `Copy` nothing gets converted unless it fails, so you don't need a closure here (works with `er_bail!` and `er_all!` too).
+Since those are `Copy` nothing is converted unless it fails, so you don't need a closure here (also works with `er_bail!` and `er_all!`).
 
 If a field needs a lookup like `user.name()` or an enum variant, return a closure from `e` instead:
 
@@ -347,7 +347,7 @@ pub fn read_config(path: Option<&Path>) -> ErResult<String, ReadConfigErr> {
 }
 ```
 
-The `None` one needs a closure since `Option<PathBuf>` isn't `Copy`.
+The `None` branch needs a closure since `Option<PathBuf>` isn't `Copy`.
 
 ### Default fields
 
@@ -367,6 +367,8 @@ fs::read(path).er(path)?; // attempts is 0, size is 85
 fs::read(path).er((path, 3))?; // size is 85
 fs::read(path).er((path, 3, len))?;
 ```
+
+The defaulted fields still print in reports, so if unrelated failures end up printing `found: None, expected: None`, those fields probably belong on a separate error type (or enum variant).
 
 ## Shared / References
 
@@ -440,7 +442,7 @@ If you need `Debug` or you're leaving your crate, use `.er_split()` for `(MyErro
 
 ## Structs / enums inside your error (ErFormat)
 
-For a struct or enum inside your error, `ErFormat` gives the same Display/Debug and constructors, but no `Error`.
+For a struct or enum inside your error, `ErFormat` generates the same Display/Debug and constructors without `Error`.
 
 ```rust
 #[derive(ErFormat)]
@@ -467,9 +469,9 @@ ConnectErr { connection: Connection { host: "ComputerKatten", port: 85 } }
 
 Run everything. You get the values if all of it worked, or every error if it didn't.
 
-Different error types are fine here. An error or tree you already have goes straight in the list, no need for `Err(...)`.
+Different error types are fine here. An error or tree you already have can be placed straight in the list, no need for `Err(...)`.
 
-### Only parent context
+### Only top context
 
 ```rust
 #[derive(Er)]
@@ -541,6 +543,20 @@ pub fn read_ports(inputs: &[&str]) -> ErResult<Vec<u16>, ReadPortErr> {
 
 There's also `.er_collect_all(())` for collecting into something else (like a `HashMap`), and `.er_collect_until_err(())` which stops at the first error.
 
+### Already collected errors
+
+Say you already collected a `Vec` of failed checks and then `write_summary()` fails (a `?` would drop the earlier failures):
+
+```rust
+if let Err(error) = write_summary() {
+    er_bail!(error.er("write summary"), failures);
+}
+
+er_all!("file checks failed", failures)?;
+```
+
+Call `.er()` on the write error and pass `failures` to `er_bail!`. With an empty `Vec`, `er_bail!` still bails while `er_all!` returns `Ok`.
+
 ## Try until one works / er_until_ok!()
 
 Run this, if it fails run the next one, if that fails run the next one...
@@ -569,7 +585,7 @@ pub fn load_text(path: &Path, backup: &Path) -> ErResult<String, LoadTextErr> {
 }
 ```
 
-The backup only gets read when the first one fails, and then `failed` tells you why (you want to know your config is broken even when the backup saved you). You can write `(text, _)` if you really don't care.
+The backup is only read when the first call fails, and then `failed` tells you why (you want to know your config is broken even when the backup saved you). You can write `(text, _)` if you really don't care.
 
 And when nothing works:
 
@@ -583,7 +599,7 @@ LoadTextErr @ src/main.rs:14:26
 
 It doesn't look at what went wrong, it just tries the next one. You can just do a normal `match` on your error when that matters (like only using the backup when the file is missing).
 
-`nvenc::open(fps)` gives you `Ok(None)` when you don't have that GPU. We want that to try the next one too, so flatten it and give it a name:
+`nvenc::open(fps)` returns `Ok(None)` when you don't have that GPU. To make `None` fall through to the next option, flatten it and add an error:
 
 ```rust
 #[derive(Er)]
@@ -605,7 +621,7 @@ pub fn open_encoder(fps: u32) -> ErResult<Encoder, OpenEncoderErr> {
 }
 ```
 
-You can give it a `Vec` too, but by the time you've made `vec![read_file(path), read_file(backup)]` you've already read both files. With an iterator like this we stop at the first server that answers.
+You can also pass a `Vec`, but by the time you've made `vec![read_file(path), read_file(backup)]` you've already read both files. With an iterator like this we stop at the first server that answers.
 
 ```rust
 #[derive(Er)]
@@ -635,9 +651,9 @@ If they're different types, create the error before the loop with `let mut error
 
 ## Add errors / er_add!()
 
-You can bunch up errors over time with `.er_add()`, it keeps the same parent and adds more sub errors.
+You can bunch up errors over time with `.er_add()`, it keeps the same top error and adds more sub errors.
 
-You can also start straight from a plain error and add whatever else went wrong (like the rollback failing too):
+You can also start straight from a plain error and add whatever else went wrong (like a failed rollback):
 
 ```rust
 let error = ImportErr::rejected(path).er_add(rollback_import());
@@ -719,7 +735,7 @@ I recommend using namings for internal/public errors like: `Err`(internal)/`Erro
 
 If you don't have a `Result` you can just do `er_new!(PortError::Missing).er_split()`. To keep the reason underneath you can do `EmptyConfigErr.er(PortError::missing).er_split()`.
 
-You can call `.er()` straight on an error like that, even on a library's `(error, report)` you already matched out (it can go straight in an `er_all!` or `er_bail!` list too).
+You can call `.er()` on an error like that, even on a library's `(error, report)` you already matched out (or pass it directly in an `er_all!` or `er_bail!` list).
 
 If your function returns `Result<_, (MyError, String)>` (or just `ErSplit<_, MyError>`), `?` and `er_bail!` split automatically so you don't need to call `.er_split()`:
 
@@ -748,7 +764,7 @@ async fn create_user(Json(user): Json<NewUser>) -> Result<Json<User>, UserError>
 }
 ```
 
-If somebody without 'er' uses your lib they can log the report and still use `?` like this (with 'er' you never use `map_err`, you just call `.er()` on the pair):
+If a caller without `er` uses your lib they can log the report and still use `?` like this (with `er` you never use `map_err`, you just call `.er()` on the pair):
 
 ```rust
 save().map_err(|(err, report)| {
@@ -862,7 +878,7 @@ if let Err((SaveErr { path }, report)) = start_job(save) {
 
 ## Reports from somewhere else
 
-Say a library gives you `(StartError, String)` (or `(StartError, Option<String>)`). Add what you were doing and Er saves their report under it.
+Say a library returns `(StartError, String)` (or `(StartError, Option<String>)`). Add what you were doing and Er saves their report under it.
 
 ```rust
 let started = audio::start(setup).await.er(|| AudioErr::stopped(name))?;
@@ -877,16 +893,33 @@ AudioErr::Stopped { name: "speaker" } @ src/audio.rs:88:31
         `- disk full
 ```
 
-This also works when all you have is a `Result<T, String>`, like a report you got back from a server:
+This also works when all you have is a `Result<T, String>`, like a report from a server or another process (send `.er_report()` if the receiver only needs the report, or `.er_split()` if it needs to match on the error type):
 
 ```rust
 claim(id).await.er(|| ClaimErr::refused(id))?;
 ```
 
-If their report sits in a field (or a server's response body), you can manually save it with `.er_save_with()`:
+If their report is in a field (or a server's response body), you can manually save it with `.er_save_with()`:
 
 ```rust
 client.send(request).er_save_with("server", |err| &err.body).er(id)?;
+```
+
+For multiline text (like stderr from a command or a log), attach it with `.er_save()` instead of a `String` field (which Debug-prints on one line full of `\n`):
+
+```rust
+let output = Command::new(program).output().er(|| RunErr::launch(program))?;
+if !output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    er_bail!(RunErr::exit(program, output.status.code()).er_save("stderr", stderr));
+}
+```
+
+```text
+RunErr::Exit { program: "./probe", code: Some(1) } @ src/main.rs:25:5
+`- stderr [saved]
+     invalid input
+     missing file name
 ```
 
 ## Non errors (`JsValue`, `Err(85)`)
@@ -932,7 +965,7 @@ impl JsData {
     fn text(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.stack {
             Some(stack) => {
-                // Chrome puts the message in the stack too, Firefox doesn't
+                // Chrome includes the message in the stack, Firefox doesn't
                 let top = stack.split("\n    at ").next();
                 if top.is_some_and(|top| !top.ends_with(&self.message)) {
                     writeln!(f, "{}", self.message)?;
@@ -1049,13 +1082,13 @@ ReaderErr { name: "config" } @ src/config.rs:11:19
 `- panicked: index 85 out of range
 ```
 
-If `load_config` already returns an `ErResult<Config, ReaderErr>`, it's `reader.join().er_panic(name).flatten()`, then only a panic gets a new one. If it has another error, `reader.join().er_panic(name)?.er(name)` puts yours on both (don't use the `?` if you still have to clean up after the panic).
+If `load_config` already returns an `ErResult<Config, ReaderErr>`, use `reader.join().er_panic(name).flatten()` so only a panic wraps with a new `ReaderErr`. If it returns another error type, `reader.join().er_panic(name)?.er(name)` covers both (don't use the `?` if you still have to clean up after the panic).
 
-If you only have the panic, `panic.er_panic_text()` gives you the text (`info.payload().er_panic_text()` in a panic hook).
+If you only have the panic, `panic.er_panic_text()` returns the text (`info.payload().er_panic_text()` in a panic hook).
 
 ## Nested results
 
-`tokio::spawn(..).await` or a timeout hands you a Result inside a Result. Instead of writing `.er()` twice, `.er_flat()` flattens them into one so whichever failed goes under your error:
+`tokio::spawn(..).await` or a timeout returns a Result inside a Result. Instead of writing `.er()` twice, `.er_flat()` flattens them into one so whichever failed attaches under your error:
 
 ```rust
 let row = tokio::spawn(load(id)).await.er_flat().er((id, "load user"))?;
@@ -1065,7 +1098,7 @@ Also works on `Result<Option<T>, E>` and `Option<Result<T, E>>`. Each call flatt
 
 ## Bail / return
 
-For returning you can use `er_bail!(err)` (don't use `return Err(ErTree::from(err))`):
+For returning you can use `er_bail!(err)` (don't use `return Err(ErTree::from(err))`). Owned values like `Vec` or `String` work directly here, no `|_|` needed:
 
 ```rust
 if path.is_empty() {
@@ -1273,13 +1306,29 @@ Couldn't connect to ComputerKatten on port 85
 ConnectErr { host: "ComputerKatten", port: 85 }
 ```
 
-Reports print the Display one, so if you need a field when you're debugging put it in there too.
+Reports print `Display`, so include any field you need when debugging there as well.
 
 See [macros.md][er-macros] for `fmt`, `fmt_debug`, `fmt_display_alt`, `fmt_skip`, `fmt_censor` and custom formatting functions.
 
+## Explicit imports
+
+I prefer `use er::*;` (there's a reason nothing is just called `Result`), or `use er::prelude::*;` for clippy pedantic. If you want to import the traits individually:
+
+```rust
+use er::{
+    Er, ErResult, er_all, er_bail,
+    ErContextExt as _,      // result.er(..), option.er(..)
+    ErErrorContextExt as _, // error.er(..) after matching Err(error)
+    ErResultExt as _,       // result.er_with(..), result.er_save_with(..)
+    ErPresentationExt as _, // .er_report(), .er_split(), .er_share() on an ErResult
+    ErSaveExt as _,         // error.er_save(..)
+    ErResultSaveExt as _,   // result.er_save(..)
+};
+```
+
 ## Bigger example
 
-For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0141-1).
+For a full example combining foreign errors, custom rules, `.er_with()`, matching on `.top` and a public boundary (compared against other error crates), see [the tricky comparison](https://github.com/Viterkim/er/blob/main/er/docs/tricky-error-comparison.md#er-0142-1).
 
 [overusing-er-find]: good-and-bad.md#overusing-er_find
 [er-wrap]: macros.md#wrap

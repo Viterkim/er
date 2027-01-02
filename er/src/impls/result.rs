@@ -49,8 +49,7 @@ impl<T, E, Mode, Input> ErContextExt<Mode, Input> for Result<T, E> {
     {
         match self {
             Ok(value) => Ok(value),
-            // Only cheap stuff here, the rest goes cold so `.er()` stays fast. Lock errors go cold too, their guard
-            // has to drop before your closure runs. Without the `const` a debug build compiles both arms every time.
+            // Keep `.er()` small by handling top errors that need drop glue in the cold path. For lock errors context_result drops the guard before running the closure. Without `const`, debug builds compile both paths for every type.
             Err(source) if const { !needs_drop::<A>() && !<E as ErInput<Input>>::UNLOCKS } => {
                 Err(with_source(error.er_make(), source))
             }

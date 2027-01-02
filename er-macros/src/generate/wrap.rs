@@ -169,15 +169,15 @@ pub fn expand(
 
     let std_error_docs = options.std_error.then(|| {
         quote! {
-            /// `.er(..)` puts the whole Wrap in the tree and `.er_find()` only finds it as the Wrap. Use `.er_tree().er(..)` to find your error.
-            /// Same goes for `.er_with()` on a Result. On the Wrap itself `.er_with()` takes the tree out for you.
+            /// `.er(..)` stores the Wrap itself in the tree so `.er_find()` only finds it as the Wrap. Call `.er_tree().er(..)` to find your inner error.
+            /// On a Result, `.er_with()` borrows the Wrap; on the Wrap itself it borrows `tree.top`.
         }
     });
 
     let std_error_with = options.std_error.then(|| {
         quote! {
             impl #branch_impl #wrap #type_generics #branch_where {
-                /// Build the new top from fields taken from the old top.
+                /// Build the new top from the old top.
                 #[track_caller]
                 pub fn er_with<#new_top>(
                     self,
@@ -192,7 +192,7 @@ pub fn expand(
                     #er_path::IntoErTree::er_with(self, #top)
                 }
 
-                /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the old top.
+                /// Like `.er_with()`, borrowing `&mut` so you can `.take()` fields from the old top.
                 #[track_caller]
                 pub fn er_with_mut<#new_top>(
                     self,
@@ -287,7 +287,7 @@ pub fn expand(
                     self
                 }
 
-                /// Use another line than where you called `.er()`, like your caller's in async code.
+                /// Override the recorded source location (useful for passing a caller's location into async code).
                 pub fn er_at(mut self, #value: #er_path::ErSrcLocation) -> Self {
                     self.tree = self.tree.er_at(#value);
                     self

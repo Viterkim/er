@@ -266,7 +266,7 @@ where
     let mut branches = Vec::new();
     let count = items.size_hint().0;
 
-    // Make room once, for whatever comes first.
+    // Only reserve space for what the first result is, Ok or Err (the other Vec may stay empty).
     let Some(first) = items.next() else {
         return (values, branches);
     };

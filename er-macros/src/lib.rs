@@ -74,17 +74,17 @@ pub fn __er_refuse_format(input: TokenStream) -> TokenStream {
 }
 
 #[proc_macro_derive(Er, attributes(er))]
-/// Implements Error, Display and Debug and generates constructors.
+/// Implements `Error`, `Display`, `Debug` and helpers.
 /// With a struct, pass its fields to `.er(path)` and let the return type pick the error.
 /// Use `.er(|_| (path, user.name()))` to run a lookup only when the call fails.
 ///
 /// Options include `fmt`, `fmt_display`, `fmt_display_alt`, `fmt_debug`, `fmt_skip`, `fmt_censor`, `exact`,
 /// `default`, `src_location`, `no_new`, `wrap` and `crate`. Use `source` to expose a cause.
-/// Add `show_in_parent` if the parent's own message should print it too.
+/// Add `show_in_parent` if the error's own message should also print the cause.
 ///
 /// Don't put `#[er(default)]` on a field your caller acts on. You want a compile error if you forget to pass it along.
 ///
-/// [`wrap`](https://github.com/Viterkim/er/blob/main/er/docs/macros.md#wrap) gives you a type
+/// [`wrap`](https://github.com/Viterkim/er/blob/main/er/docs/macros.md#wrap) generates a type
 /// you own to implement a foreign trait on while keeping the tree. You usually don't need it.
 pub fn derive_er(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);

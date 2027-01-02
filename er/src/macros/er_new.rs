@@ -1,6 +1,6 @@
 /// Make a tree value with your error on top. Does not return from the function.
 /// Add an error, tree, Result or a list of them as the second argument. Successful Results are skipped.
-/// The top can be a tree you already have, the second argument goes after what's in it.
+/// The top can be an existing tree, with the second argument appended after its current entries.
 ///
 /// `let error = er_new!(ImportErr::rejected(path), [rollback(), cleanup()]);`
 /// With just the top, `er_new!(ImportErr::rejected(path))` starts a tree you can add to later.

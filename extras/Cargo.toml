@@ -16,7 +16,7 @@ anyhow = "1.0"
 eros = "0.8"
 error-stack = "0.8"
 exn = "0.4"
-rootcause = "0.13"
+rootcause = "1.0"
 snafu = "0.9"
 thiserror = "2.0"
 

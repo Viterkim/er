@@ -9,7 +9,7 @@ note: the lint level is defined here
    |
  1 | #![deny(unused_must_use)]
    |         ^^^^^^^^^^^^^^^
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
 16 |     let _ = tree.er_report();
    |     +++++++
@@ -20,7 +20,7 @@ error: unused `ErWalkTree` that must be used
 17 |     tree.er_walk_tree();
    |     ^^^^^^^^^^^^^^^^^^^
    |
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
 17 |     let _ = tree.er_walk_tree();
    |     +++++++
@@ -31,10 +31,10 @@ error: unused `er::ErTree` that must be used
 18 |     ErTree::from(AppErr);
    |     ^^^^^^^^^^^^^^^^^^^^
    |
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
    |
-18 |     let _ = ErTree::from(AppErr);
-   |     +++++++
+18 |     let _unused = ErTree::from(AppErr);
+   |     +++++++++++++
 
 error: unused return value of `from` that must be used
   --> tests/fail/unused_values.rs:18:5
@@ -42,10 +42,10 @@ error: unused return value of `from` that must be used
 18 |     ErTree::from(AppErr);
    |     ^^^^^^^^^^^^^^^^^^^^
    |
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
    |
-18 |     let _ = ErTree::from(AppErr);
-   |     +++++++
+18 |     let _unused = ErTree::from(AppErr);
+   |     +++++++++++++
 
 error: unused `AppErrWrap` that must be used
   --> tests/fail/unused_values.rs:19:5
@@ -53,10 +53,10 @@ error: unused `AppErrWrap` that must be used
 19 |     AppErrWrap { tree: ErTree::from(AppErr) };
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _unused = ...` to ignore the resulting value without dropping it immediately
    |
-19 |     let _ = AppErrWrap { tree: ErTree::from(AppErr) };
-   |     +++++++
+19 |     let _unused = AppErrWrap { tree: ErTree::from(AppErr) };
+   |     +++++++++++++
 
 error: unused return value of `AppErr::new` that must be used
   --> tests/fail/unused_values.rs:20:5
@@ -64,7 +64,7 @@ error: unused return value of `AppErr::new` that must be used
 20 |     AppErr::new();
    |     ^^^^^^^^^^^^^
    |
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
 20 |     let _ = AppErr::new();
    |     +++++++
@@ -75,7 +75,7 @@ error: unused return value of `Kind::missing` that must be used
 21 |     Kind::missing();
    |     ^^^^^^^^^^^^^^^
    |
-help: use `let _ = ...` to ignore the resulting value
+help: if you wish to disregard this recommendation, use `let _ = ...` to ignore the value
    |
 21 |     let _ = Kind::missing();
    |     +++++++

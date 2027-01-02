@@ -74,7 +74,7 @@ pub struct InternalSnapshotReportRef<'a> {
 #[doc(hidden)]
 pub trait ErMake<A, Mode>: MakeInput<A, Mode> {}
 
-/// What `.er_save()` takes.
+/// Values accepted by `.er_save()`.
 #[cfg_attr(
     feature = "stack_traces",
     diagnostic::on_unimplemented(
@@ -196,7 +196,7 @@ macro_rules! __er_derived {
     };
 }
 
-/// What can sit next to an error as its report, a `String` or an `Option<String>`.
+/// Report types accepted beside an error (`String` or `Option<String>`).
 #[doc(hidden)]
 pub trait ErReportText: ErSaveInput {
     fn er_report_str(&self) -> Option<&str>;
@@ -410,7 +410,7 @@ pub trait ErBailTree<T> {
     fn finish(self, target: PhantomData<T>) -> T;
 }
 
-/// What `er_bail!` can hand back, a tree, a shared tree, a Wrap or the `(Error, String)` pair, and the error it builds for it.
+/// Return types supported by `er_bail!` (tree, shared tree, Wrap, or `(Error, String)`).
 #[cfg(feature = "macros")]
 #[doc(hidden)]
 pub trait ErBailTarget {

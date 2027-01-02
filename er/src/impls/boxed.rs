@@ -61,7 +61,7 @@ pub(super) fn freeze(error: &(dyn Error + 'static)) -> ErBoxError {
             tail.printed = Some(ErPrintedSubs { items: Vec::new() });
             break;
         }
-        // The text of the list is for other loggers, it leaves out what's in a saved report.
+        // ErSubsSource only prints the titles of saved reports. Preserve the full text here.
         if let Some(wrapped) = source.downcast_ref::<ErSubsSource>() {
             let reports = wrapped.list.items.iter().map(|item| match item {
                 ErSub::Branch(branch) => branch.er_report(),

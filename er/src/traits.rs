@@ -40,7 +40,7 @@ pub trait ErErrorContextExt<Mode, Input = ()>: ErInput<Input> + Sized {
 
 /// Build context using the old error.
 pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
-    /// Build the new top from this error. For an `(Error, String)` pair you get the error in the closure and the report is kept.
+    /// Build the new top from this error. For an `(Error, String)` pair, the closure borrows the error and preserves the report.
     ///
     /// `er_bail!(device.er_with(|err| err.code));`
     #[inline]
@@ -59,7 +59,7 @@ pub trait ErErrorExt<Input = ()>: IntoErBranch<Input> + Sized {
         }
     }
 
-    /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the error without cloning.
+    /// Like `.er_with()`, borrowing `&mut` so you can `.take()` fields from the error without cloning.
     #[inline]
     #[track_caller]
     fn er_with_mut<A>(
@@ -138,8 +138,8 @@ pub trait ErContextExt<Mode, Input = ()> {
     /// fs::read(path).er(|| LoadErr::open(path))?; // Return the whole error
     /// ```
     ///
-    /// You can pass `Copy` values directly. A `&Path` fills a `PathBuf` or an `Option<PathBuf>` and only converts on failure.
-    /// For owned values or lookups you can use a closure.
+    /// You can pass `Copy + Debug` values directly. A `&Path` fills a `PathBuf` or an `Option<PathBuf>` and only converts on failure.
+    /// For owned values or lookups you can use a closure. To read the error use [`.er_with()`](ErResultExt::er_with).
     ///
     /// Don't name the error type, `?` and your return type already pick it.
     /// Inside an `er_all!` list each item can have its own error type, so you can name it there with `.er::<ReadFileErr>(path)`.
@@ -177,7 +177,7 @@ pub trait ErFlatExt<Input = ()> {
     /// `Result<T, ErBranch>` for two Results, [`ErFlat<T>`](crate::ErFlat) when one layer is an Option.
     type Flat;
 
-    /// Whichever layer failed goes under the error you add next. Each call flattens one layer, so three layers take two calls.
+    /// Whichever layer failed attaches under the error you add next. Each call flattens one layer, so three layers need two calls.
     ///
     /// ```rust,ignore
     /// tokio::spawn(sync(peer)).await.er_flat().er((peer, "sync"))?;
@@ -194,8 +194,8 @@ pub trait ErResultExt<Input = ()> {
     type Ok;
     type Err;
 
-    /// Build the new top from the old error. On an ErResult you get its typed top in the closure.
-    /// For an `(Error, String)` pair you get the error in the closure and Er saves the report.
+    /// Build the new top from the old error. On an `ErResult`, the closure borrows `tree.top`.
+    /// On an `(Error, String)` pair, it borrows the error and preserves the report.
     /// Return fields or the finished error.
     #[inline]
     #[track_caller]
@@ -221,7 +221,7 @@ pub trait ErResultExt<Input = ()> {
         }
     }
 
-    /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the old error without cloning.
+    /// Like `.er_with()`, borrowing `&mut` so you can `.take()` fields from the old error without cloning.
     #[inline]
     #[track_caller]
     fn er_with_mut<A>(
@@ -246,7 +246,7 @@ pub trait ErResultExt<Input = ()> {
         }
     }
 
-    /// Like `.er_with()`, but you get the tree in the closure on an ErResult.
+    /// Like `.er_with()`, passing the whole tree to the closure on an `ErResult`.
     #[inline]
     #[track_caller]
     fn er_with_tree<A>(
@@ -291,7 +291,7 @@ pub trait ErResultExt<Input = ()> {
     fn er_result_input(self) -> Result<Self::Ok, Self::Err>;
 }
 
-/// Take a Result's error by value.
+/// Transform a Result's error by value.
 #[diagnostic::on_unimplemented(
     message = "use a `Result` here, not `{Self}`",
     label = "pass the Result before calling `.err()`"
@@ -300,7 +300,7 @@ pub trait ErValueExt {
     type Ok;
     type Err;
 
-    /// Fix up a foreign error before it goes in the tree, like one that borrows your input, er can't keep that.
+    /// Fix up a foreign error before adding it to the tree, like one that borrows your input (er can't keep that).
     /// Unlike `map_err` it won't compile on an `ErResult`, so you can't lose the tree by accident.
     ///
     /// ```rust,ignore
@@ -323,7 +323,7 @@ pub trait ErValueExt {
         }
     }
 
-    /// For stuff that isn't an error, like `Err(85)`. You get the value, return fields or your finished error.
+    /// Convert a non-`Error` failure like `Err(85)` into an `ErTree`. Return fields or the finished error from the closure.
     ///
     /// ! WARNING ! This drops the old error, including any tree or report it carried.
     /// Use `.er()` or `.er_with()` to keep it.
@@ -397,11 +397,11 @@ pub trait ErPresentationExt<Kind = ()> {
     type Ok;
     type Err;
 
-    /// Get the normal Er result back.
+    /// Convert back to an `ErResult`.
     #[track_caller]
     fn er_tree(self) -> ErResult<Self::Ok, Self::Err>;
 
-    /// Use another line than where you called `.er()`, like your caller's in async code.
+    /// Override the recorded source location (useful for passing a caller's location into async code).
     ///
     /// `send(request).await.er(name).er_at(caller)?;`
     #[track_caller]
@@ -415,7 +415,7 @@ pub trait ErPresentationExt<Kind = ()> {
         }
     }
 
-    /// The whole report as text, leaves Ok alone. Use `.er_split()` if your caller still needs to match on the error.
+    /// The whole report as text. Use `.er_split()` if your caller still needs to match on the error.
     ///
     /// `let report: Option<String> = save(path).er_report().err();`
     #[track_caller]
@@ -430,7 +430,7 @@ pub trait ErPresentationExt<Kind = ()> {
         }
     }
 
-    /// Save the failed tree as messages, leaves Ok alone.
+    /// Save the failed tree as messages.
     #[track_caller]
     fn er_snapshot<Input>(self) -> Result<Self::Ok, ErSnapshot>
     where
@@ -443,7 +443,7 @@ pub trait ErPresentationExt<Kind = ()> {
         }
     }
 
-    /// Return the top error with its whole report. Leaves Ok alone.
+    /// Return the top error with its whole report.
     ///
     /// In a function returning `Result<T, (MyErr, String)>` you can just do `fs::read(path).er(path)?`.
     /// The `?` already splits the tree for you.
@@ -456,7 +456,7 @@ pub trait ErPresentationExt<Kind = ()> {
         self.er_split_with(identity)
     }
 
-    /// On Err, give the top error and its report to the closure. Leaves Ok alone.
+    /// On Err, pass the top error and its report to the closure.
     #[track_caller]
     fn er_split_with<A, Input>(
         self,
@@ -472,7 +472,7 @@ pub trait ErPresentationExt<Kind = ()> {
         }
     }
 
-    /// Share the failed tree so you can clone it and attach it below other errors. Leaves Ok alone.
+    /// Share the failed tree so you can clone it and attach it below other errors.
     #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
     #[track_caller]
     fn er_share(self) -> Result<Self::Ok, ErSharedTree<Self::Err>>
@@ -485,7 +485,7 @@ pub trait ErPresentationExt<Kind = ()> {
         }
     }
 
-    /// Get the Ok value, or panic with the whole report.
+    /// Return the Ok value, or panic with the whole report.
     ///
     /// # Panics
     /// Panics if the result is Err.
@@ -498,7 +498,7 @@ pub trait ErPresentationExt<Kind = ()> {
         self.er_report().map_err(ReportText).unwrap()
     }
 
-    /// Get the Ok value, or panic with your message and the whole report.
+    /// Return the Ok value, or panic with your message and the whole report.
     ///
     /// # Panics
     /// Panics if the result is Err.
@@ -516,13 +516,13 @@ pub trait ErPresentationExt<Kind = ()> {
 pub trait ErSnapshotPresentationExt<Input = ()> {
     type Ok;
 
-    /// The whole saved report as text, leaves Ok alone.
+    /// The whole saved report as text.
     fn er_report(self) -> Result<Self::Ok, String>;
 
-    /// Get the saved entries back, leaves Ok alone.
+    /// Convert the error into an `ErSnapshot`.
     fn er_snapshot(self) -> Result<Self::Ok, ErSnapshot>;
 
-    /// Get the Ok value, or panic with the whole saved report.
+    /// Return the Ok value, or panic with the whole saved report.
     ///
     /// # Panics
     /// Panics if the result is Err.
@@ -534,7 +534,7 @@ pub trait ErSnapshotPresentationExt<Input = ()> {
         self.er_report().map_err(ReportText).unwrap()
     }
 
-    /// Get the Ok value, or panic with your message and the whole saved report.
+    /// Return the Ok value, or panic with your message and the whole saved report.
     ///
     /// # Panics
     /// Panics if the result is Err.
@@ -588,10 +588,10 @@ pub trait ErBorrowedPresentationExt<'a> {
     type Ok;
     type Err: 'a;
 
-    /// Get the borrowed tree back, leaves Ok alone.
+    /// Borrow the `ErTree` on Err.
     fn er_tree(self) -> Result<Self::Ok, &'a ErTree<Self::Err>>;
 
-    /// The whole report as text, leaves Ok alone.
+    /// The whole report as text.
     fn er_report<Input>(self) -> Result<Self::Ok, String>
     where
         Self: Sized,
@@ -603,7 +603,7 @@ pub trait ErBorrowedPresentationExt<'a> {
         }
     }
 
-    /// Save the failed tree as messages, leaves Ok alone.
+    /// Save the failed tree as messages.
     fn er_snapshot<Input>(self) -> Result<Self::Ok, ErSnapshot>
     where
         Self: Sized,
@@ -615,7 +615,7 @@ pub trait ErBorrowedPresentationExt<'a> {
         }
     }
 
-    /// Get the Ok value, or panic with the whole report.
+    /// Return the Ok value, or panic with the whole report.
     ///
     /// # Panics
     /// Panics if the result is Err.
@@ -628,7 +628,7 @@ pub trait ErBorrowedPresentationExt<'a> {
         self.er_report().map_err(ReportText).unwrap()
     }
 
-    /// Get the Ok value, or panic with your message and the whole report.
+    /// Return the Ok value, or panic with your message and the whole report.
     ///
     /// # Panics
     /// Panics if the result is Err.
@@ -644,10 +644,10 @@ pub trait ErBorrowedPresentationExt<'a> {
 
 /// Anything that can become a snapshot, a snapshot itself or a library's `(Error, String)`.
 pub trait IntoErSnapshot<Input = ()> {
-    /// Take the saved entries out. Borrowed snapshots copy their entries.
+    /// Convert into an `ErSnapshot` (clones entries when borrowed).
     fn into_er_snapshot(self) -> ErSnapshot;
 
-    /// The report as text. A library's `(Error, String)` already has one, so you get that.
+    /// The report as text (reuses the existing report from a library's `(Error, String)`).
     #[doc(hidden)]
     fn into_er_report_text(self) -> String
     where
@@ -671,7 +671,7 @@ pub trait ErTestExt<Input = ()> {
     type Err;
 
     /// `None` fails with "Option was None" and this line.
-    /// When you call another test helper, a plain `?` keeps its line and `.er_test()?` adds this one too.
+    /// When you call another test helper, a plain `?` keeps its line while `.er_test()?` also records this line.
     #[track_caller]
     fn er_test(self) -> ErTest<Self::Ok>
     where
@@ -710,15 +710,15 @@ pub trait IntoErBranch<Input = ()> {
     fn into_er_branch(self) -> ErBranch;
 }
 
-/// Get the tree out of a tree or a Wrap.
+/// Extract the `ErTree` from a tree or Wrap.
 pub trait IntoErTree {
     type Error;
 
-    /// Take the tree out, keeping its errors and saved reports.
+    /// Unwrap the tree, keeping its errors and saved reports.
     #[track_caller]
     fn into_er_tree(self) -> ErTree<Self::Error>;
 
-    /// Pull the tree out of a Wrap. Use it before `.er()` on a `std_error` one, or `.er_find()` finds the Wrap but not your error in it.
+    /// Unwrap the tree from a Wrap. Call this before `.er()` on a `std_error` Wrap so `.er_find()` can find the inner error.
     #[track_caller]
     fn er_tree(self) -> ErTree<Self::Error>
     where
@@ -727,7 +727,7 @@ pub trait IntoErTree {
         self.into_er_tree()
     }
 
-    /// Build the new top from fields taken from the old top.
+    /// Build the new top from the old top.
     #[track_caller]
     fn er_with<A>(
         self,
@@ -740,7 +740,7 @@ pub trait IntoErTree {
         self.into_er_tree().er_with(fields)
     }
 
-    /// Like `.er_with()`, but borrows `&mut` so you can `.take()` fields out of the old top.
+    /// Like `.er_with()`, borrowing `&mut` so you can `.take()` fields from the old top.
     #[track_caller]
     fn er_with_mut<A>(
         self,
@@ -753,7 +753,7 @@ pub trait IntoErTree {
         self.into_er_tree().er_with_mut(fields)
     }
 
-    /// Like `.er_with()`, but you get the whole tree in the closure.
+    /// Like `.er_with()`, passing the whole tree to the closure.
     #[track_caller]
     fn er_with_tree<A>(
         self,
@@ -781,7 +781,7 @@ pub trait IntoErTree {
         self.into_er_tree().er_add(items)
     }
 
-    /// Take the top error and its whole report out of the tree.
+    /// Split the tree into the top error and its report.
     #[must_use]
     #[track_caller]
     fn er_split<Input>(self) -> (Self::Error, String)
@@ -792,7 +792,7 @@ pub trait IntoErTree {
         self.into_er_tree().er_split()
     }
 
-    /// Give the top error and its report to the closure.
+    /// Pass the top error and its report to the closure.
     #[track_caller]
     fn er_split_with<A, Input>(self, into: impl FnOnce((Self::Error, String)) -> A) -> A
     where
@@ -817,7 +817,7 @@ pub trait ErResultSaveExt<Mode = ()>: Sized {
     type Output;
     type Ok;
 
-    /// Save a report from somewhere else, a snapshot or a stack trace. A closure, or a function like
+    /// Save an external report, a snapshot or a stack trace. A closure, or a function like
     /// `Backtrace::force_capture`, only runs on failure. Put your own data like a path or status in fields on your error.
     ///
     /// `load(id).er(id).er_save("server", &response_report)?;`

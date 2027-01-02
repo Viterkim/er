@@ -33,11 +33,11 @@ if let Err((ListenError::Busy { available }, report)) = radio::listen(85) {
 
 The consumer just gets normal Rust types which is `ListenError` with real data (`Vec<u16>`) to match on, and a `String` report they can log or paste into a bug report. They don't need Er, don't care what version of Er you're on, and don't even have to know Er exists. (And the stuff you get on your own Er types, are not making your user get 'er').
 
-It even bites you across versions of the same crate. An example like Rootcause which has separate Cargo features and conversion modules for `error-stack` 0.5, 0.6 and 0.7 because Rust treats those as three different `Report` types. [Rootcause's Cargo.toml](https://docs.rs/crate/rootcause/0.13.0/source/Cargo.toml.orig)
+It even bites you across versions of the same crate. An example like Rootcause which has separate Cargo features and conversion modules for `error-stack` 0.5, 0.6 and 0.7 because Rust treats those as three different `Report` types. [Rootcause 0.13](https://docs.rs/crate/rootcause/0.13.0/source/Cargo.toml.orig), [Rootcause 1.0](https://docs.rs/crate/rootcause/1.0.0/source/Cargo.toml.orig). And even then if a newer version comes out, and you take your users 'Report' type in, it wouldn't work.
 
 And not directly related, but similar would be crates that hand their own report type across library boundaries. `exn-anyhow` has to walk Anyhow's causes and rebuild a chain of Exn frames out of text just to bridge two libraries. [exn-anyhow source](https://docs.rs/exn-anyhow/0.2.0/src/exn_anyhow/lib.rs.html#43-55)
 
-With `(ListenError, String)` you get lucky and exploit that it's a pattern people generally don't use (so no blanket impl collisions) and that another crate on `anyhow`, `thiserror`, `rootcause`, or a totally different version of Er already knows what to do with a normal error and a `String`. And if the caller IS using Er, the good old `.er()` puts `ListenError` in their tree and automatically saves your report alongside it.
+With `(ListenError, String)` you get lucky and exploit that it's a pattern people generally don't use (so no blanket impl collisions) and that another crate on `anyhow`, `thiserror`, `rootcause`, or a totally different version of Er already knows what to do with a normal error and a `String`. And if the caller IS using Er, the good old `.er()` adds `ListenError` to their tree and automatically saves your report alongside it.
 
 ## Why is `.er()` so short?
 

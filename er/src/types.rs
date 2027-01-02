@@ -33,7 +33,7 @@ pub struct ErShared<T: ?Sized> {
 
 /// A shared, cloneable tree you can attach below other errors with `.er()`, `er_add!` or `er_all!`.
 ///
-/// Its clones all see the same tree, so `.er_add()` and `.er_split()` can't change or take it apart. Put it under your own error first, `shared.er(ctx).er_add(..)`.
+/// Clones share the same tree, so `.er_add()` and `.er_split()` can't mutate or consume it. Wrap it under your own error first: `shared.er(ctx).er_add(..)`.
 ///
 /// `==` means the same failure (like `ptr_eq`), so state holding one can derive `PartialEq` and `Eq`.
 #[cfg_attr(not(er_unsync), doc = "Uses Arc, so the target needs pointer atomics.")]
@@ -47,7 +47,7 @@ pub struct ErSharedTree<E> {
 /// Where an error entered the tree.
 pub type ErSrcLocation = &'static Location<'static>;
 
-/// Your top error and the errors below, the typed one is in `tree.top`.
+/// Your typed top error (`tree.top`) and the errors underneath.
 ///
 /// When you want to panic on failure, call [`.er_unwrap()`](crate::ErPresentationExt::er_unwrap)
 /// or [`.er_expect(..)`](crate::ErPresentationExt::er_expect) on the Result.
@@ -65,23 +65,23 @@ pub struct ErSubs {
     pub source: ErSubsSource,
 }
 
-/// The `source()` of a Wrap with `std_error`, that's how its errors get to whoever asks.
+/// Sub errors exposed by `Error::source()` on a Wrap with `std_error` and `output = top`.
 #[derive(Default)]
 pub struct ErSubsSource {
     pub list: ErPrintedSubs,
 }
 
-/// The `source()` of a Wrap that already printed all of it.
+/// Sub errors exposed by `Error::source()` when the Wrap already prints the full report.
 #[derive(Default)]
 pub struct ErPrintedSubs {
     pub items: Vec<ErSub>,
 }
 
-/// A boxed error that can go in the tree.
+/// A boxed error stored in the tree.
 #[cfg(not(er_unsync))]
 pub type ErBoxError = Box<dyn Error + Send + Sync + 'static>;
 
-/// A boxed error that can go in the tree.
+/// A boxed error stored in the tree.
 #[cfg(er_unsync)]
 pub type ErBoxError = Box<dyn Error + 'static>;
 
@@ -102,7 +102,7 @@ pub(crate) enum ErValueStorage {
 pub struct ErBranch {
     pub error: ErValue,
     pub src_location: Option<ErSrcLocation>,
-    /// Only what got added here. A branch holding a shared tree also has that tree's sub errors, `.er_sub()` gives you both.
+    /// Sub errors and reports added directly to this branch. Use `.er_sub()` to include entries from the shared tree.
     pub sub: Vec<ErSub>,
 }
 
@@ -138,7 +138,7 @@ pub struct ErSavedResult<T> {
     pub saved: Vec<ErSaved>,
 }
 
-/// What got saved with `.er_save()`.
+/// Content saved with `.er_save()`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum ErSavedKind {

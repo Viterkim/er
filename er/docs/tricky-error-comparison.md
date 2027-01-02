@@ -16,7 +16,7 @@ This is a made up `listen()` case to hit the pain points of different error libr
 
 [error-stack](#error-stack-080--thiserror-1)
 
-[Er](#er-0141-1)
+[Er](#er-0142-1)
 
 [thiserror, lazy style](#thiserror-lazy-style-2021-1)
 
@@ -38,7 +38,7 @@ This is a made up `listen()` case to hit the pain points of different error libr
 
 We try to listen on something like `127.0.0.1:8080`. Bad IP and bad port should both become `InvalidInput`, while keeping the parser error underneath. Port `85` is sacred and not allowed.
 
-If bind fails, we grab `kind()` from the io error and look for available ports so the caller can actually use them. Then we'll see if we can find an io error nested inside a dependency's error, and whether a public caller needs our error library too.
+If bind fails, we grab `kind()` from the io error and look for available ports so the caller can actually use them. Then we'll see if we can find an io error nested inside a dependency's error, and whether a public caller has to depend on our error library.
 
 The thing i care about here is what the caller gets... can they match on bad input or address in use? can they read the ports? Short code is nice, but not if the useful bits only survive as text.
 
@@ -46,13 +46,13 @@ Done on Rust 1.98.1
 
 ### thiserror, verbose style (2.0.21)
 
-Now we make the cases around what our caller cares about and keep the original errors too. Here we use another error enum under `InvalidInput` to keep the IP and port parser errors typed. We could box the source instead, like the SNAFU example below. We also write every `map_err`, source field and bit of context ourselves.
+Now we design the cases around what our caller cares about while keeping the original errors. Here we use another error enum under `InvalidInput` to keep the IP and port parser errors typed. We could box the source instead, like the SNAFU example below. We also write every `map_err`, source field and bit of context ourselves.
 
 ### error-stack (0.8.0) (+ thiserror)
 
 We get a typed current error with the old errors in a report. The lazy context callback can't see the failed error, so bind needs `map_err`. Lookup finds the error we gave it but not its real nested io source in that copied text frame.
 
-### Er (0.14.1)
+### Er (0.14.2)
 
 We get a typed top error with the stuff our caller cares about. `.er_with()` can read the failed error and keep it underneath. Everything below `.top` needs a search. And the old error can't also sit in a typed source field on the top variant, because the tree owns it.
 
@@ -70,7 +70,7 @@ The context callback can see the failed error, so bind is pretty nice here. To g
 
 ### rootcause (0.13.0) (+ thiserror)
 
-We get a typed current error with the old error kept underneath. Reading `kind()` while adding context takes `map_err`. Finding an error inside another one takes some digging through reports and sources.
+We have a typed current error with the old error kept underneath. Reading `kind()` while adding context requires `map_err`. Finding an error inside another one requires digging through reports and sources.
 
 ### exn (0.4.0) (+ thiserror)
 
@@ -138,7 +138,7 @@ println!("{error:?}");
 InvalidInput { input: "127.0.0.1:nope", source: Port(ParseIntError { kind: InvalidDigit }) }
 ```
 
-Now both are there. Getting that one `InvalidInput` case takes the extra error enum in the full example.
+Now both are there. Grouping both parsers into one `InvalidInput` case requires the extra error enum in the full example.
 
 ## SNAFU
 
@@ -396,7 +396,7 @@ fn main() {
 
 Error-stack needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Er (0.14.1)
+## Er (0.14.2)
 
 ```rust
 use er::*;
@@ -452,7 +452,7 @@ fn main() {
 }
 ```
 
-For Rc/RefCell stuff there's `er-unsync`, same API with Rc, works without pointer atomics too.
+For Rc/RefCell stuff there's `er-unsync`, same API with Rc, and it works without pointer atomics.
 
 ## thiserror, lazy style (2.0.21)
 
@@ -753,7 +753,7 @@ Exn needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
 ## Eros (0.8.1) (+ thiserror)
 
-Eros keeps the errors in a union and puts the extra information in context.
+Eros keeps the errors in a union and stores the extra information in context.
 
 ```rust
 use eros::{Context, E4, ErrorUnion, ReshapeUnion};
@@ -831,7 +831,7 @@ fn main_with_union() {
 }
 ```
 
-Both parses get the same message, but they're still two types in the union. The ports are in `BindContext`, which the caller has to look up. The kind is on the io error. This version didn't give us one `InvalidInput` or a bind case with both pieces of data. Eros can turn these into our own errors too, but then we have to make those types and map into them.
+Both parses share the same message, but they're still two types in the union. The ports are in `BindContext`, which the caller has to look up. The kind is on the io error. This version didn't produce one `InvalidInput` or a bind case with both pieces of data. Eros can also convert these into our own errors, but then we have to make those types and map into them.
 
 ## Problemo (0.0.17)
 
@@ -1041,7 +1041,7 @@ fn inspect_device() {
 }
 ```
 
-`downcast_ref` finds `DriverErr`. [`.chain()`](https://docs.rs/anyhow/1.0.105/anyhow/struct.Chain.html) walks its sources, so we can find the io error inside it too.
+`downcast_ref` finds `DriverErr`. [`.chain()`](https://docs.rs/anyhow/1.0.105/anyhow/struct.Chain.html) walks its sources, so we can also find the io error inside it.
 
 ## error-stack
 
@@ -1082,7 +1082,7 @@ We search the reports for `DriverErr`. For the io error inside it, we ask each r
 
 ## exn
 
-Exn keeps `DriverErr` in a frame. 0.4.0 has no search, but the version after that gets an `.iter()` over the frames ([people asked for it](https://github.com/fast/exn/issues/65)), so then you can just do:
+Exn keeps `DriverErr` in a frame. 0.4.0 has no search, while the version after that adds an `.iter()` over the frames ([people asked for it](https://github.com/fast/exn/issues/65)), so then you can just do:
 
 ```rust
 let original = error.frame().iter().find_map(|frame| frame.error().downcast_ref::<DriverErr>());

@@ -25,7 +25,7 @@ pub fn nested_helpers() {
     }
 
     let error = outer().unwrap_err();
-    // Each layer keeps its line, without lines there's nothing to keep.
+    // Without `src_locations`, Er treats both calls as the same line and merges the two ErTestError layers.
     let layers = if cfg!(feature = "src_locations") {
         2
     } else {

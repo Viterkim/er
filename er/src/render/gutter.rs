@@ -2,7 +2,7 @@ use super::{Gutter, MAX_GUTTER_DEPTH};
 use core::fmt;
 
 impl Gutter {
-    /// Where a message's own lines start, what's saved below it starts 2 further in.
+    /// Indent for continuation lines. Saved reports start 2 spaces further in.
     #[inline]
     pub fn message_indent(gutter: &str) -> &str {
         &gutter[..gutter.len().saturating_sub(2)]

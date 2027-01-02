@@ -11,7 +11,7 @@ pub struct PortErr {
     pub msg: String,
 }
 
-er_bail!(|_| format!("Incorrect port: {port}"));
+er_bail!(format!("Incorrect port: {port}"));
 
 // Good
 #[derive(Er)]
@@ -28,6 +28,21 @@ PortErr { msg: "Incorrect port", port: 85 } @ src/main.rs:11:9
 ```
 
 The display/debug already shows it nicely, forcing it all into a string gains nothing and now your caller has to parse `85` back out of a string if they need it. Keep the message static and put the values next to it, reaching for `format!` in an error usually means you're missing a field.
+
+Same thing if you add a `detail: String` field just to print what failed:
+
+```rust
+// Bad, lost the io error
+fs::read(path).map_err(|err| ReadErr::new(path, err.to_string()))?;
+
+// Still bad, now "Permission denied" prints twice
+fs::read(path).er_with(|err| (path, err.to_string()))?;
+
+// Good, drop `detail`, the io error already prints underneath
+fs::read(path).er(path)?;
+```
+
+Only use `.er_with()` when your code needs real data from the error (like `kind: ErrorKind` with `.er_with(|err| (path, err.kind()))`).
 
 ## You don't need a format
 
@@ -52,7 +67,7 @@ pub struct StartErr {
 StartErr { reason: Refused, attempt: 3 } @ src/worker.rs:31:9
 ```
 
-The type name and fields already say what happened. Adding `#[er(fmt = ..)]` usually just hides fields you actually need when something breaks (like `reason` above).
+The type name and fields already say what happened. Adding `#[er(fmt = ..)]` usually just hides fields you actually need when something breaks (like `reason` above). When you do have a `msg` field, name the step (`"read config"`) or say what's wrong (`"dirty working tree"`).
 
 ## Never rebuild a tree with map_err or er_val
 
@@ -76,7 +91,7 @@ Don't rebuild a tree from `t.top`. If a call already gave you an error, add onto
 
 If a foreign error can't be used (it borrows / isn't `Send`), you can use `.er_fix()`.
 
-## When handling a failure fails too, keep both
+## When handling a failure also fails, keep both
 
 ```rust
 // Bad, the failed reply replaces why we were replying
@@ -84,7 +99,7 @@ if let Err(failure) = run(op) {
     post(Reply::Failed(op)).er(|| ServeErr::failed(op))?;
 }
 
-// Good, both go under the new error you return
+// Good, both attach under the new error you return
 if let Err(failure) = run(op) {
     er_bail!(ServeErr::failed(op), [failure, post(Reply::Failed(op))]);
 }
@@ -96,7 +111,7 @@ ServeErr::Failed { op: 7 } @ src/serve.rs:24:9
 `- PostErr @ src/serve.rs:19:5
 ```
 
-This is the tree nuke again with extra steps. With the bad one the report says the post failed and nobody knows what we were posting about. Both failures go below your error and the list skips any `Ok` results.
+This is the tree nuke again with extra steps. With the bad one the report says the post failed and nobody knows what we were posting about. Both failures attach below your error and the list skips any `Ok` results. For a `Vec` of earlier failures, see [Already collected errors][er-collected].
 
 ## Don't lose the first error when you have a backup
 
@@ -139,7 +154,7 @@ match error.top.pressure {
 }
 ```
 
-Mapping another error into yours is fine one layer up, but if the same case has to travel through five layers, just put it in a small `Copy` enum and pass it along as a field. Every layer still adds its own stuff, and only the code actually acting on it matches on it (so adding a third case later gives you one compile error). Don't use `cancelled: bool` for this, a couple more cases and you've got three bools to check instead of one match.
+Mapping another error into yours is fine one layer up, but if the same case has to travel through five layers, just store it in a small `Copy` enum and pass it along as a field. Every layer still adds its own stuff, and only the code actually acting on it matches on it (so adding a third case later is one compile error). Don't use `cancelled: bool` for this, a couple more cases and you've got three bools to check instead of one match.
 
 If it's only text for the person reading the error (like "unmount it first"), you don't have to pass it at all. Make it its own error at the bottom, then everybody above just writes `.er(..)` and it's still in the report.
 
@@ -199,7 +214,7 @@ pub opened: Result<Speaker, ErSharedTree<OpenErr>>,
 self.opened.as_ref().er(|| PlayErr::closed(id))?;
 ```
 
-Errors go in the tree. A tree hiding in a field won't show up in reports and `er_find` can't see it, so you end up writing your own report function just to print it. When a bunch of places need the same failure, `.er_share()` it and put it below your error like anything else.
+Errors belong in the tree. A tree hiding in a field won't show up in reports and `er_find` can't see it, so you end up writing your own report function just to print it. When a bunch of places need the same failure, `.er_share()` it and attach it below your error like any other failure.
 
 ## .er_with(), .er_with_tree(), .er_add() or .er_save()
 
@@ -210,7 +225,7 @@ upload(path).er_with(|err| err.status)?;
 // Count all the failed uploads under the batch error
 upload_all(files).er_with_tree(|tree| tree.er_find_all::<UploadErr>().count())?;
 
-// The upload failed and now deleting the temp file might fail too
+// The upload failed and deleting the temp file might fail as well
 er_bail!(error.er_add(fs::remove_file(temp)));
 
 // The server sent us its own report as text
@@ -229,7 +244,7 @@ if let Err(error) = read(path) {
 read(path).er(path)?;
 ```
 
-Put data about this failure in fields on your error (paths, IDs, `JsData`, or a one-line string error). Sub errors are for other failures, and `.er_save()` is for full reports from outside your tree or stack traces.
+Put data about this failure in fields on your error (paths, IDs, `JsData`, or a one-line string error). Sub errors are for other failures, and `.er_save()` is for full reports from outside your tree or stack traces. A `Vec<String>` field prints everything on one line, so for a list of failures use `er_all!("checks failed", failures)?` to print one per line.
 
 ## Save reports at arrival
 
@@ -247,7 +262,7 @@ pub fn render<E: Error + 'static>(error: &ErTree<E>) -> String {
 client.send(request).er_save_with("server", |err| &err.body).er(id)?;
 ```
 
-If a library hands you a report string on its error, `.er_save_with()` it right where it comes in instead of writing some custom `render()` helper nobody remembers. (If the library returns `(error, report)`, the good old `.er()` already does this for you.)
+If a library returns a report string on its error, `.er_save_with()` it right where it arrives instead of writing some custom `render()` helper nobody remembers. (If the library returns `(error, report)`, the good old `.er()` already does this for you.)
 
 ## Don't throw away your error type for a String
 
@@ -268,7 +283,7 @@ Saved(Result<(), (SaveErr, String)>),
 save(path).er_split()
 ```
 
-Same goes for turning your tree into a snapshot or a `String` just to send it over a channel. If you're still in your own process, use `.er_share()` so you keep the real tree, types and locations.
+Don't turn your tree into a snapshot or a `String` just to send it over a channel either. If you're still in your own process, use `.er_share()` so you keep the real tree, types and locations.
 
 ## Overusing er_find
 
@@ -347,7 +362,33 @@ if let Err(error) = socket.close().await {
 }
 ```
 
-Lets say a download finished we just couldn't close the socket (only do this where somebody reads what you print). Never return an empty list or `None`.
+Lets say a download finished we just couldn't close the socket (only do this where logs are actually read). Never return an empty list or `None`.
+
+## Don't hide failures inside `Ok`
+
+```rust
+// Bad, failures split between Ok and Err
+enum FetchOutcome<T> {
+    Done(T),
+    Rejected(String),
+    TimedOut { seconds: u64 },
+}
+
+fn fetch(url: &str) -> ErResult<FetchOutcome<Data>, FetchErr>
+fn fetch(url: &str) -> ErResult<Result<Data, String>, FetchErr>
+
+// Good, every failure is a variant on your error
+#[derive(Er)]
+pub enum FetchErr {
+    Connect { url: String },
+    Rejected { url: String },
+    TimedOut { url: String, seconds: u64 },
+}
+
+fn fetch(url: &str) -> ErResult<Data, FetchErr>
+```
+
+Returning `Ok(FetchOutcome::TimedOut { .. })` or `ErResult<Result<..>>` splits failures across two paths: `?` treats them as success, callers have to check a second time, and those failures lose the error tree and locations. If your caller needs to handle a failure case, make it a variant on your error enum.
 
 ## An Option of an error is just a Result
 
@@ -400,3 +441,5 @@ let error = er_assert_err!(write(&revoked_path, "x"));
 assert!(error.er_contains::<RevokedErr>());
 save(&path)?;
 ```
+
+[er-collected]: examples.md#already-collected-errors

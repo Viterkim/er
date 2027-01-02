@@ -21,7 +21,7 @@ pub struct ErTestOptionNone;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ErTestUnexpectedOk;
 
-/// The test got the wrong error. The error it got is below this one.
+/// The test returned the wrong error (shown below).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ErTestWrongErr {
     pub expected: &'static str,

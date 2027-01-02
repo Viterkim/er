@@ -130,7 +130,7 @@ pub fn expand(
     }}
 }
 
-/// Text with a `{name}` in it compiles as a sub error, and then whatever was in `name` is gone.
+/// Without this check, a string like `"{name}"` would compile as a literal sub error and omit the value of `name`.
 pub fn refuse_format(item: &TokenTree, message: &str) -> syn::Result<()> {
     let tokens = match item {
         TokenTree::Group(group) if group.delimiter() == Delimiter::None => group.stream(),

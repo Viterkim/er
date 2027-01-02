@@ -218,7 +218,7 @@ impl<E> ErSharedTree<E> {
     }
 }
 impl<E: ErShareable> ErSharedTree<E> {
-    /// Build the new top from fields taken from the shared top.
+    /// Build the new top from the shared top.
     #[track_caller]
     pub fn er_with<A>(
         self,
@@ -231,7 +231,7 @@ impl<E: ErShareable> ErSharedTree<E> {
         with_source(error, self)
     }
 
-    /// Like `.er_with()`, but you get the whole shared tree in the closure to search.
+    /// Like `.er_with()`, passing the whole shared tree to the closure.
     #[track_caller]
     pub fn er_with_tree<A>(
         self,

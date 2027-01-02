@@ -1,6 +1,6 @@
 # Extras
 
-Run the benches from [performance.md](../er/docs/extra/performance.md) in `extras/`.
+Run the benches from [performance.md](../er/docs/performance.md) in `extras/`.
 
 Time and allocations for all the libs
 

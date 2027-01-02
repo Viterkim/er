@@ -2,7 +2,7 @@
 
 Same bad port for every library. First the easy version, then one with the input added so we can actually see what went wrong.
 
-Links on this page: [thiserror](#thiserror-2021), [error-stack](#error-stack-080), [Er](#er-0141), [Anyhow](#anyhow-10105), [SNAFU](#snafu-092), [rootcause](#rootcause-0130),
+Links on this page: [thiserror](#thiserror-2021), [error-stack](#error-stack-080), [Er](#er-0142), [Anyhow](#anyhow-10105), [SNAFU](#snafu-092), [rootcause](#rootcause-0130),
 [exn](#exn-040), [Eros](#eros-081), [Problemo](#problemo-0017), [Nightly std::error::Report](#nightly-stderrorreport), [Others](#others)
 
 For the messy version with several errors and a public boundary, see the [tricky comparison](tricky-error-comparison.md).
@@ -88,7 +88,7 @@ There goes `#[from]`, it gets the parser error but not our local `input`. So we 
 
 ### Unique case
 
-The upside of declaring the source, the caller can just take it out. No search or downcast. Same goes for SNAFU's typed errors below.
+The upside of declaring the source, the caller can just extract it. No search or downcast. SNAFU's typed errors below work the same way.
 
 ```rust
 match read_port("aint_even_a_number_cmon_man") {
@@ -174,7 +174,7 @@ I love the typed context and keeping the original errors. But you still need to 
 
 Error-stack needs Send + Sync so no Rc/RefCell errors (`er-unsync` can).
 
-## Er (0.14.1)
+## Er (0.14.2)
 
 (hey that's this one)
 
@@ -199,7 +199,7 @@ PortErr @ examples/er_lazy.rs:7:35
 `- invalid digit found in string
 ```
 
-Exn 2 electric boogaloo, now with macros and less typing. Even an empty type gets us a name, a location and the original failure.
+Exn 2 electric boogaloo, now with macros and less typing. Even an empty type gives us a name, a location and the original failure.
 
 ### With context
 
@@ -269,7 +269,7 @@ Easy to add and easy to forget. The return type stays the same, every function a
 
 Printing with `{}` or `.to_string()` only gives `invalid port "aint_even_a_number_cmon_man"`.
 
-`{:#}` puts the causes on one line, `{:?}` gives the report above.
+`{:#}` formats the causes on one line, `{:?}` prints the report above.
 
 Backtraces can be enabled though. [Printing](https://docs.rs/anyhow/1.0.105/anyhow/struct.Error.html#display-representations)
 
@@ -505,11 +505,11 @@ Still keeps the old error and everything below it. A `map_err` that makes a fres
 
 `.er_find::<io::Error>()` finds the actual error, including inside native `source()` chains. With `.er_find_all::<PortErr>()` you get all the bad ports.
 
-Exn keeps the actual errors you give it too. BUT if a library gives you a `ReadErr` with an `io::Error` inside its `source()`, exn copies that source's message into another frame. So you can SEE the io error in the report, try to find its type in that frame and get nothing. [Exn construction](https://docs.rs/exn/0.4.0/exn/struct.Exn.html#method.new).
+Exn also keeps the actual errors you pass it. BUT if a library returns a `ReadErr` with an `io::Error` inside its `source()`, exn copies that source's message into another frame. So you can SEE the io error in the report, try to find its type in that frame and get nothing. [Exn construction](https://docs.rs/exn/0.4.0/exn/struct.Exn.html#method.new).
 
-The real io error is still there in the normal `source()` of `ReadErr`. You don't even have to know it was a `ReadErr` to find it. But that means a find function has to check both the Exn frames AND the normal `source()` chains. The version after 0.4.0 gets an `.iter()` over the frames ([people asked for it](https://github.com/fast/exn/issues/65)), which is really nice! But it only goes through the frames, so you still miss the io error. `.er_find()` checks both.
+The real io error is still there in the normal `source()` of `ReadErr`. You don't even have to know it was a `ReadErr` to find it. But that means a find function has to check both the Exn frames AND the normal `source()` chains. The version after 0.4.0 adds an `.iter()` over the frames ([people asked for it](https://github.com/fast/exn/issues/65)), which is really nice! But it only goes through the frames, so you still miss the io error. `.er_find()` checks both.
 
-`er_all!((), [a(), b()])` lets the results have different types. It runs all of them and gives you the values, or every failure. With Exn you pick out the failures yourself, turn each one into an untyped `Exn` so they fit in the same list, and then `.raise()` them.
+`er_all!((), [a(), b()])` lets the results have different types. It runs all of them and returns either the values or every failure. With Exn you pick out the failures yourself, turn each one into an untyped `Exn` so they fit in the same list, and then `.raise()` them.
 
 Snapshots in Er for storing/having owned string version of the reports:
 
@@ -520,7 +520,7 @@ drop(error);
 println!("{}", saved.er_report());
 ```
 
-There's `for_each_line()` for printing too, mostly because logging multiline errors can be [complete shit](extra/systemd.md).
+There's also `for_each_line()` for printing, mostly because logging multiline errors can be [complete shit](systemd.md).
 
 You don't HAVE to make an error type per function with Exn or Er. But i like distinct types because then the caller can't just `?` the error up unchanged.
 
@@ -753,4 +753,4 @@ Report prints what you already have, it doesn't add context. Single line by defa
 
 [terrors](https://docs.rs/terrors/0.3.3/terrors/) is closer to Eros, with a set of possible errors where you can handle one and pass the rest up. [error_set](https://docs.rs/error_set/0.9.2/error_set/) actually makes enums with your own variants, and lets you combine smaller sets. I haven't tried either in the tricky example.
 
-[lazy_errors](https://docs.rs/lazy_errors/latest/lazy_errors/) is worth a look if collecting several failures and you want to keep going and collect the failures, including errors from cleanup. It has nesting and locations too, aggregation focus is interesting.
+[lazy_errors](https://docs.rs/lazy_errors/latest/lazy_errors/) is worth a look if collecting several failures and you want to keep going and collect the failures, including errors from cleanup. It also supports nesting and locations, aggregation focus is interesting.

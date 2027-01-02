@@ -2,7 +2,7 @@
 
 Easy and convenient typed error handling (for applications and libraries).
 
-Design typed errors around what your caller cares about, not what errors you get.
+Design typed errors around what your caller cares about without losing the original errors.
 
 ```toml
 [dependencies]
@@ -26,17 +26,18 @@ pub struct ReadFileErr {
 }
 
 pub fn read_file(path: &Path) -> ErResult<String, ReadFileErr> {
-    // Extra context with 'path' + automatic source location
     read_to_string(path).er(path)
 }
 ```
 
-Printed with `.er_report()`
+Printed with `error.er_report()`
 
 ```text
 ReadFileErr { path: "/file/path/missing.txt" } @ src/main.rs:12:26
 `- No such file or directory (os error 2)
 ```
+
+`error.top` is a `ReadFileErr` (so `error.top.path` works). You should not manually set a source or do any From conversions.
 
 ## Comparison to anyhow/thiserror/error-stack
 
@@ -221,7 +222,7 @@ Enums: variants like: `.er(|| ModeErr::variant_name(arg1))`.
 
 Copy values/references (like `&Path`, or `&path` if you own it) you can write without a closure (they only get converted on fails).
 
-For owned values or a lookup like `user.name()` you should use a closure: `.er(|_| (path, user.name()))`.
+For owned values or a lookup like `user.name()` use `.er(|_| (path, user.name()))`. To read the error use `.er_with(|err| (path, err.kind()))`.
 
 The type is inferred so just use the helpers(calls .into() for you etc)... But you can also manually write `.er(|| MyTypeErr { a, b })`.
 
@@ -372,11 +373,13 @@ er = { package = "er-unsync", version = "0.14" }
 
 [Macros](er/docs/macros.md)
 
+[Performance](er/docs/performance.md)
+
 [GitHub Repo](https://github.com/Viterkim/er)
 
 ### External links
 
-[Docs.rs](https://docs.rs/er/0.14.1/er/)
+[Docs.rs](https://docs.rs/er/0.14.2/er/)
 
 [Crates.io for the lib](https://crates.io/crates/er)
 
@@ -384,4 +387,4 @@ er = { package = "er-unsync", version = "0.14" }
 
 [Crates.io for the unsync lib](https://crates.io/crates/er-unsync)
 
-[Libs.rs](https://lib.rs/crates/er)
+[Lib.rs](https://lib.rs/crates/er)

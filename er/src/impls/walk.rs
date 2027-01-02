@@ -173,8 +173,8 @@ impl<'a> ErEvents<'a> {
         Self::from_level(error, ErLevel::new(sub), location)
     }
 
-    /// The source we go on with, unless it's the list of a std_error Wrap. Then what's in there comes next.
-    // Asked here and not next to `error.source()`, or every error without a source pays for it.
+    /// For a `std_error` Wrap, visit its sub errors in place of the source list.
+    // Checking here avoids a type lookup for errors without a source.
     #[inline(always)]
     fn take_next_error(&mut self) -> Option<PendingError<'a>> {
         let next = self.next_error.take()?;
@@ -191,7 +191,8 @@ impl<'a> ErEvents<'a> {
         Some(next)
     }
 
-    /// True if these were shown too often already, an ErSharedTree<Wrap> can double the report at every level too.
+    /// Returns true when the walker should skip sub errors it already printed often enough.
+    /// Expanding every copy of an `ErSharedTree<Wrap>` can double the report at each level.
     #[cold]
     fn open_wrapped(
         &mut self,
@@ -200,7 +201,7 @@ impl<'a> ErEvents<'a> {
         parent: usize,
         depth: usize,
     ) -> bool {
-        // The text of that Wrap already has them.
+        // The Wrap's Display already includes its sub errors.
         if source.is::<ErPrintedSubs>() {
             return false;
         }
@@ -210,7 +211,7 @@ impl<'a> ErEvents<'a> {
 
         let level = &mut self.branches;
         if level.parent == parent && level.siblings.frozen.is_empty() {
-            // One list with what got added next to it, so only the very last one gets the last corner.
+            // Print the Wrap's sub errors and local entries as one list so only the last one gets a final corner.
             level.siblings.frozen = items;
             return false;
         }
@@ -441,7 +442,7 @@ impl<'a> ErBranches<'a> {
         }
     }
 
-    /// Continue with what a std_error Wrap in this error's sources has below it.
+    /// Visit the sub errors of the first `std_error` Wrap in the source chain.
     #[cfg(any(er_unsync, target_has_atomic = "ptr"))]
     pub(crate) fn open_sources(&mut self, error: &'a (dyn Error + 'static)) {
         if let Some(items) = ErSources::from_root(error).find_map(wrapped_subs) {
@@ -626,7 +627,7 @@ impl<'a, T: Error + 'static> Iterator for ErFindAll<'a, T> {
 }
 
 /// The list, if this `source()` came from a std_error Wrap.
-// Asking for the type is a call for each one, the size is right there and rules out almost every source.
+// Checking the size first avoids a type lookup on almost every source.
 #[inline(always)]
 pub fn wrapped_subs<'a>(source: &'a (dyn Error + 'static)) -> Option<&'a [ErSub]> {
     if size_of_val(source) != size_of::<ErSubsSource>() {
@@ -647,7 +648,7 @@ fn subs_in<'a>(source: &'a (dyn Error + 'static)) -> Option<&'a [ErSub]> {
     Some(&list.items)
 }
 
-/// This error's text is a whole report, so a line behind it would be on the last error in there.
+/// Appending the Wrap's location to a full report would put it beside the last error.
 #[inline(always)]
 pub fn prints_report(source: &(dyn Error + 'static)) -> bool {
     size_of_val(source) == size_of::<ErPrintedSubs>() && source.is::<ErPrintedSubs>()

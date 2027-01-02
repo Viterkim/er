@@ -12,6 +12,7 @@ error[E0308]: mismatched types
 note: associated function defined here
   --> $ER/src/impls/source.rs
    |
+   | impl ErSourceRef<'_, ()> {
    |     pub fn __er_finish(found: ErSourceFound<'_>) -> Option<&(dyn Error + 'static)> {
    |            ^^^^^^^^^^^
    = note: this error originates in the derive macro `Er` (in Nightly builds, run with -Z macro-backtrace for more info)
